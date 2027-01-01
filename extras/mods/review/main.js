@@ -3,7 +3,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, VirtualListScrollHandle, InputState, TextView } from "gpui-base";
-import { checking, exec, nextCommand, setShared, shared, spaces, theme, props, window as appWindow } from "herdr";
+import { checking, exec, nextCommand, setShared, shared, spaces, theme, props, window as appWindow, readTextFile, notify, home } from "herdr";
 import { panelState, surfacesFor, closeSurface, reviewRepo, surfaceBorn, reviewRequest, reviewShown, REVIEW_SHOWN, REVIEW_STATUS } from "./panel.js";
 import { workFolder } from "./terminal-context.js";
 import { buildItems, contentWidth, groupFiles, rowsToAsk, wrapColumns, CHAR, LOOKAHEAD } from "./rows.js";
@@ -34,6 +34,45 @@ const FRESH = 10000;
 const PICKED = 600;
 // The spaces shown last whose reviews stay whole; an older one's is read again when it shows (evict).
 const KEEP = 3;
+
+// Every checkout a space is made of (this fork): the repos in its folders - the Shepherd's New space folders, else its
+// header folder, else the space's folder - each followed by its worktrees. `review.repo:next` / `:prev` step through them.
+async function checkouts(space) {
+  const st = await readTextFile(`${home()}/.local/state/shepherd/state.json`).then(JSON.parse).catch(() => null);
+  const cfg = st?.spaces?.[space], sp = spaces().find(x => x.id === space);
+  const folders = cfg?.folders?.length ? cfg.folders : cfg?.root ? [cfg.root] : sp?.folder ? [sp.folder] : [];
+  const out = [];
+  for (const f of folders) {
+    const found = await exec("find", [f, "-maxdepth", "3", "(", "-name", "node_modules", "-prune", ")", "-o", "-name", ".git", "-print"]).catch(() => null);
+    let tops = (found?.stdout ?? "").split("\n").filter(Boolean).map(p => p.replace(/\/\.git$/, "")).sort();
+    if (!tops.length) {
+      const top = await exec("git", ["-C", f, "rev-parse", "--show-toplevel"]).catch(() => null);
+      if (top?.code === 0) tops = [top.stdout.trim()];
+    }
+    for (const top of tops) {
+      const w = await exec("git", ["-C", top, "worktree", "list", "--porcelain"]).catch(() => null);
+      const blocks = w?.code === 0 ? w.stdout.split("\n\n").filter(b => b.startsWith("worktree ") && !/\nprunable/.test(b)) : [];
+      const paths = blocks.length ? blocks.map(b => b.split("\n")[0].slice(9)) : [top];
+      for (const p of paths) if (!out.includes(p)) out.push(p);
+    }
+  }
+  return out;
+}
+
+async function stepRepo(s, dir, cx) {
+  const list = await checkouts(s.space);
+  if (!list.length) return notify({ title: "Review", body: "No git repos in this space's folders.", timeout: 3000 });
+  const at = list.indexOf(s.root);
+  const i = at < 0 ? (dir > 0 ? 0 : list.length - 1) : (at + dir + list.length) % list.length;
+  const root = list[i];
+  const head = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "symbolic-ref", "--short", "-q", "HEAD"], { cwd: root }).catch(() => null);
+  const branch = head?.code === 0 && head.stdout.trim();
+  // Another repo's branches differ: its Changes are against its own default base.
+  reviewRequest(s.space, root, branch ? changesPage(null, branch) : "/worktree");
+  const name = root.startsWith(home() + "/") ? "~" + root.slice(home().length) : root;
+  notify({ title: `Review · ${i + 1} of ${list.length}`, body: `${name}${branch ? "  ·  " + branch : ""}`, timeout: 2500 });
+  cx.notify();
+}
 
 export default class ReviewPanel extends View {
   init(_props, cx) {
@@ -78,6 +117,11 @@ export default class ReviewPanel extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const [name, page] = (await nextCommand()).split(":"), s = this.shown();
+        if (name === "repo") {
+          if (s) await stepRepo(s, page === "prev" ? -1 : 1, cx);
+          else notify({ title: "Review", body: "Open Review first (⌘⇧G), then step through the repos.", timeout: 3000 });
+          continue;
+        }
         if (name === "close" && !closeMenus(PANE)) {
           if (s?.popup) s.closePopup(cx);
           else if (page !== "menu") closeSurface();

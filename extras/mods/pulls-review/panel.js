@@ -1,7 +1,7 @@
 // The space panel: the `panel` column at the window's right, the `panel-body` stack its render slots.
 // Each space keeps its record in t3.panels (docs/internals/storage.md). Where Herdr's own layout docks the Review extra in its
 // stack instead (no `panel-empty` slot), the host owns the head and these only show the page.
-import { layout, run, spaces, shared, setShared, exec, window } from "herdr";
+import { layout, run, spaces, shared, setShared, exec, window, readTextFile, home } from "herdr";
 import { KEY } from "./store.js";
 import { GROUP_GAP } from "./button.js";
 import { workFolder } from "./terminal-context.js";
@@ -214,9 +214,23 @@ export const reviewRepo = async (space = activeSpaceId()) => {
   if (sp.machine) return { root: null, problem: "Review is unavailable on remote spaces." };
   const folder = workFolder(sp.id);
   const top = folder ? await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"], { cwd: folder }).catch(() => null) : null;
-  const root = top?.code === 0 && top.stdout?.trim();
+  const root = (top?.code === 0 && top.stdout?.trim()) || await firstCheckout(sp);
   return root ? { root, problem: "" } : { root: null, problem: "This tab's folder is not in a Git repository." };
 };
+
+// This fork: a space made of several folders (the Shepherd's New space) works from a folder that holds repos rather than
+// being one. Review then starts on the first repo in them; `review.repo:next` steps to the others.
+async function firstCheckout(sp) {
+  const st = await readTextFile(`${home()}/.local/state/shepherd/state.json`).then(JSON.parse).catch(() => null);
+  const cfg = st?.spaces?.[sp.id];
+  const folders = cfg?.folders?.length ? cfg.folders : cfg?.root ? [cfg.root] : sp.folder ? [sp.folder] : [];
+  for (const f of folders) {
+    const found = await exec("find", [f, "-maxdepth", "3", "(", "-name", "node_modules", "-prune", ")", "-o", "-name", ".git", "-print"]).catch(() => null);
+    const first = (found?.stdout ?? "").split("\n").filter(Boolean).sort()[0];
+    if (first) return first.replace(/\/\.git$/, "");
+  }
+  return null;
+}
 
 // Each space keeps its panel, as T3 keeps one per thread; the width stays the window's.
 

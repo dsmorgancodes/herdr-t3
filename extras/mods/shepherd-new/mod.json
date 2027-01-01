@@ -1,8 +1,8 @@
 {
   "place": "none",
-  "title": "New shepherded space",
-  "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 1, "height": 1, "frame": "none" },
+  "title": "New project space",
+  "overlay": { "kind": "dialog", "width": 560, "height": 460 },
   "palette": [
-    { "title": "Shepherd: new shepherded space…", "command": "mod.open", "args": { "name": "shepherd-new" }, "words": "folder project guard slingshot" }
+    { "title": "Shepherd: new project space…", "command": "mod.open", "args": { "name": "shepherd-new" }, "words": "folder project guard slingshot shepherd name repos" }
   ]
 }

@@ -44,6 +44,8 @@ Install: copy `extras/mods/asciicn-wallpaper` into `~/.config/herdr-app/mods/` a
 
 `extras/mods/shepherd`, `shepherd-new`, `shepherd-toggle` and `shepherd-head` add a Shepherd to a space: a Claude Code conversation in a **Shepherd** tab that plans work and starts worker agents, hidden Copilot watchers that stop an agent about to break a rule, and a Slingshot that writes the course of action after a stop. Install all four; `scripts/update.sh` then keeps the sidebar row (**＋ Shepherd**, **Guard**, **All**, and **⏸ N** when an agent is stopped) right above the sidebar footer. Keys: `cmd-alt-n` new shepherded space, `cmd-alt-s` this space on or off, `cmd-alt-shift-s` all spaces. Shared rules are in `extras/mods/shepherd/RULES.md`; a project's own go in a `SHEPHERD.md` in its top folder or a repo's root. Each mod's `config.json` is yours and is never shipped or replaced.
 
+**New project space** (**＋ Shepherd**, `cmd-alt-n`): name the space and add one or more folders; the Shepherd's tab comes first. Workers share **Agents** tabs, four to a tab as a grid, and get their own git worktree (under the header folder's `worktrees/`, on a `shepherd/<name>` branch) when another agent already works in that checkout (`"worktrees": "auto" | "always" | "never"` in the Shepherd's `config.json`). **Review** (`cmd-shift-g`) starts on the first repo of the space's folders when the tab isn't in one; `cmd-alt-g` / `cmd-alt-shift-g` step through every repo and worktree in them, with the repo's name at the left of Review's header.
+
 ## Theme and settings
 
 The layout sets no theme: yours stays. `extras/themes/` holds two light and dark pairs if you want them:

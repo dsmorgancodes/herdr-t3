@@ -41,7 +41,10 @@ STATE = os.path.join(STATE_DIR, "state.json")
 ALERTS = os.path.join(STATE_DIR, "alerts.json")
 RUNS = os.path.join(STATE_DIR, "runs.json")
 DEFAULTS = {"model": "claude-haiku-4.5", "slingshotModel": None, "maxRunsPerDay": 30,
-            "maxSlingsPerDay": 20, "minGapSeconds": 30, "maxWaitSeconds": 240, "maxWatchersPerSpace": 4}
+            "maxSlingsPerDay": 20, "minGapSeconds": 30, "maxWaitSeconds": 240, "maxWatchersPerSpace": 4,
+            # A worker gets its own git worktree: "auto" when another agent already works in that checkout,
+            # "always", or "never". The Shepherd can override it per worker with --worktree / --here.
+            "worktrees": "auto"}
 SCREEN_LINES, SCREEN_CHARS = 40, 3000
 SKIP_DIRS = {"node_modules", ".venv", "venv", ".git", "dist", "build", ".next", "target", "__pycache__"}
 
@@ -209,10 +212,18 @@ def space_root(space_id, st=None):
     return st["spaces"].get(space_id, {}).get("root") or (space_info(space_id) or {}).get("folder")
 
 
+def space_folders(space_id, st=None):
+    """The folders a space was made from (New space), else its header folder."""
+    cfg = (st or state())["spaces"].get(space_id, {})
+    return cfg.get("folders") or ([cfg["root"]] if cfg.get("root") else [])
+
+
 def space_repos(space_id):
-    """Repos in the header folder, plus repos the space's terminals work in (cwd and --add-dir)."""
+    """Repos in the space's folders, plus repos the space's terminals work in (cwd and --add-dir)."""
     st = state()
-    roots = repos_under(st["spaces"].get(space_id, {}).get("root"))
+    roots = []
+    for f in space_folders(space_id, st):
+        roots += [r for r in repos_under(f) if r not in roots]
     for t in (space_info(space_id) or {}).get("tabs", []):
         for term in t.get("terminals", []):
             g = hc_json("get", term["terminal"])
@@ -242,7 +253,9 @@ def rules_text(space_id):
     parts = []
     root = state()["spaces"].get(space_id, {}).get("root")
     if root:
-        parts.append(f"# This space oversees the header folder {root}. Agents working outside it are in the wrong place (rule 4).")
+        folders = space_folders(space_id)
+        extra = f" It is made of: {', '.join(folders)}." if folders and folders != [root] else ""
+        parts.append(f"# This space oversees the header folder {root}.{extra} Agents working outside it are in the wrong place (rule 4).")
     for f in rules_files(space_id):
         try:
             parts.append(f"# rules from {f}\n" + open(f).read().strip())
@@ -276,6 +289,11 @@ def start_lead(space_id, spaces=None):
     addr = made.get("terminal")
     if addr:
         sh("hc", "label", addr, "shepherd.lead=1", f"shepherd.space={space_id}")
+    if made.get("tab"):  # the Shepherd is the one you talk to: it lives in front
+        try:
+            app("do", "tab.move", "--id", made["tab"], "--index", "1")
+        except Exception:
+            pass
     return addr
 
 
@@ -359,20 +377,41 @@ def show_shepherd(space_id):
         pass
 
 
-def new_space(folder):
-    folder = os.path.realpath(os.path.expanduser(folder))
-    if not os.path.isdir(folder):
-        raise SystemExit(f"not a folder: {folder}")
-    st = state()
+def new_space(folders, name=None):
+    """A shepherded space made of one or more folders. Its header folder is the folder they share;
+    the Shepherd's is its first tab. Picking the same folders again goes back to that space."""
+    folders = [os.path.realpath(os.path.expanduser(f)) for f in folders]
+    folders = list(dict.fromkeys(folders))
+    for f in folders:
+        if not os.path.isdir(f):
+            raise SystemExit(f"not a folder: {f}")
+    if not folders:
+        raise SystemExit("pick at least one folder")
+    root = folders[0] if len(folders) == 1 else os.path.commonpath(folders)
+    name = (name or "").strip() or (os.path.basename(folders[0]) if len(folders) == 1 else os.path.basename(root) or "Project")
+    st = forget_closed(state())
     ids = {s["id"] for s in local_spaces()}
-    target = next((sid for sid, cfg in st["spaces"].items() if cfg.get("root") == folder and sid in ids), None)
-    if target:  # one shepherded space per header folder: picking it again goes back there
+    target = next((sid for sid, cfg in st["spaces"].items()
+                   if sid in ids and sorted(space_folders(sid, st)) == sorted(folders)), None)
+    if target:
+        if name and (st["spaces"][target].get("name") != name):
+            app("do", "space.rename", "--id", target, "--name", name)
         set_space(target, True, quiet=True)
     else:
-        target = app("do", "space.new", "--name", os.path.basename(folder), "--folder", folder, "--tab", "home")["space"]
-        set_space(target, True, root=folder, quiet=True)
+        made = app("do", "space.new", "--name", name, "--folder", root, "--tab", "Shepherd",
+                   "--argv", json.dumps(["sh", os.path.join(HERE, "lead.sh"), "", root]), "--focus", "true")
+        target = made["space"]
+        st = state()
+        st["spaces"][target] = {"on": True, "name": name, "root": root, "folders": folders}
+        st["head"] = True
+        addr = made.get("terminal")
+        if addr:  # lead.sh needs the space id, which only exists now: it reads it from the label
+            sh("hc", "label", addr, "shepherd.lead=1", f"shepherd.space={target}")
+            st["leads"][target] = addr
+        save(STATE, st)
+        apply()
     show_shepherd(target)
-    print(json.dumps({"space": target, "name": os.path.basename(folder), "on": True}))
+    print(json.dumps({"space": target, "name": name, "root": root, "folders": folders, "on": True}))
 
 
 def set_head(on):
@@ -450,6 +489,7 @@ def status(space_id=None):
            "maxRunsPerDay": cfg["maxRunsPerDay"], "maxSlingsPerDay": cfg["maxSlingsPerDay"]}
     if space_id:
         out["root"] = st["spaces"].get(space_id, {}).get("root")
+        out["folders"] = space_folders(space_id, st)
         out["repos"] = space_repos(space_id)
         out["rules"] = rules_files(space_id)
     print(json.dumps(out))
@@ -740,15 +780,76 @@ def workers(space_id):
 PANES_PER_TAB = 4
 
 
-def new_worker(space_id, name, folder, task):
+def slug(text):
+    return re.sub(r"[^a-z0-9._-]+", "-", text.lower()).strip("-.") or "worker"
+
+
+def checkout_busy(space_id, top):
+    """Another agent of this space (not the Shepherd) already works in this checkout."""
+    for t in flock(snapshot(), space_id).values():
+        if not (t.get("labels") or {}).get("shepherd.lead") and repo_root(cwd_of(t)) == top:
+            return True
+    return False
+
+
+def make_worktree(space_id, folder, name, branch=None):
+    """A new worktree of folder's repo, inside the header folder: <root>/worktrees/<repo>-<name>."""
+    top = repo_root(folder)
+    if not top:
+        raise SystemExit(f"{folder} isn't in a git repo, so it can't have a worktree")
+    common = sh("git", "-C", top, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    main_co = os.path.dirname(common) if common.endswith("/.git") else top
+    root = space_root(space_id) or os.path.dirname(main_co)
+    in_repo = bool(repo_root(root))
+    base = os.path.join(root, ".worktrees" if in_repo else "worktrees")
+    def branch_exists(b):
+        return sh("git", "-C", top, "show-ref", "--verify", "--quiet", f"refs/heads/{b}").returncode == 0
+    made_from = sh("git", "-C", top, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "HEAD"
+    stem, n = f"{os.path.basename(main_co)}-{slug(name)}", 1
+    path = os.path.join(base, stem)
+    if branch:
+        while os.path.exists(path):
+            n += 1; path = os.path.join(base, f"{stem}-{n}")
+        args = [path, branch] if branch_exists(branch) else ["-b", branch, path, "HEAD"]
+    else:
+        branch = f"shepherd/{slug(name)}"
+        while os.path.exists(path) or branch_exists(branch):
+            n += 1; path = os.path.join(base, f"{stem}-{n}"); branch = f"shepherd/{slug(name)}-{n}"
+        args = ["-b", branch, path, "HEAD"]
+    os.makedirs(base, exist_ok=True)
+    r = sh("git", "-C", top, "worktree", "add", *args, timeout=120)
+    if r.returncode != 0:
+        raise SystemExit("git worktree add failed: " + (r.stderr or r.stdout).strip()[:400])
+    if in_repo:  # keep the worktrees folder out of the header repo's status
+        excl = os.path.join(sh("git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip(), "info", "exclude")
+        lines = open(excl).read().splitlines() if os.path.exists(excl) else []
+        if "/.worktrees/" not in lines:
+            os.makedirs(os.path.dirname(excl), exist_ok=True)
+            with open(excl, "a") as f:
+                f.write("/.worktrees/\n")
+    inner = os.path.normpath(os.path.join(path, os.path.relpath(folder, top)))
+    return (inner if os.path.isdir(inner) else path, branch, made_from)
+
+
+def new_worker(space_id, name, folder, task, worktree=None):
+    """worktree: None = follow config, False = --here, True = --worktree, or a branch name."""
     folder = os.path.realpath(os.path.expanduser(folder))
     if not os.path.isdir(folder):
         raise SystemExit(f"not a folder: {folder}")
     root = state()["spaces"].get(space_id, {}).get("root")
     if root and not under(folder, root):
         raise SystemExit(f"{folder} is outside this space's header folder {root}")
+    mode = config().get("worktrees", "auto")
+    if worktree is None:
+        top = repo_root(folder)
+        worktree = bool(top) and (mode == "always" or (mode == "auto" and checkout_busy(space_id, top)))
+    where = ""
+    if worktree:
+        folder, branch, made_from = make_worktree(space_id, folder, name, worktree if isinstance(worktree, str) else None)
+        where = (f"\n\nYou work in your own git worktree, {folder}, on branch {branch} (made from {made_from}). "
+                 f"Commit there. Don't merge it back, push it or remove it unless the person says so.")
     rules = ", ".join(rules_files(space_id))
-    task = (f"{task}\n\nYou are a worker in a shepherded space; the Shepherd (another agent) gave you this task and "
+    task = (f"{task}{where}\n\nYou are a worker in a shepherded space; the Shepherd (another agent) gave you this task and "
             f"may message you. Follow the rules in: {rules}. Ask before anything those rules reserve for the person.")
     name = name[:24]
     # Workers share "Agents" tabs, up to PANES_PER_TAB each, as a grid: 1 | 2 over 3 | 4.
@@ -771,7 +872,28 @@ def new_worker(space_id, name, folder, task):
                                      if t.get("terminal") == made.get("terminal")), None)
     if pane:
         app("do", "pane.rename", "--pane", pane, "--name", name)
-    print(f"worker {made.get('terminal')} '{name}' started in tab '{tab_name}' ({folder})")
+    print(f"worker {made.get('terminal')} '{name}' started in tab '{tab_name}' ({folder})"
+          + (f", worktree branch {branch}" if worktree else ""))
+
+
+def lead_worktrees(space_id, args):
+    root = space_root(space_id)
+    if args[:1] == ["rm"] and len(args) == 2:
+        path = os.path.realpath(os.path.expanduser(args[1]))
+        if not under(path, root):
+            raise SystemExit(f"{path} is outside this space's header folder")
+        common = sh("git", "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+        if not common:
+            raise SystemExit(f"{path} isn't a git worktree")
+        r = sh("git", "-C", os.path.dirname(common), "worktree", "remove", path, timeout=60)  # refuses if it has uncommitted work
+        print((r.stderr or r.stdout).strip() or f"removed {path} (its branch is kept)")
+        return
+    seen = set()
+    for repo in repos_under(root) if root else []:
+        r = sh("git", "-C", repo, "worktree", "list")
+        if r.returncode == 0 and r.stdout not in seen:
+            seen.add(r.stdout)
+            print(r.stdout.rstrip())
 
 
 def lead_tell(space_id, address, message):
@@ -836,8 +958,13 @@ def main(argv):
     rest = argv[1:]
     if cmd == "status":
         status(rest[0] if rest else None)
-    elif cmd == "new" and len(rest) == 1:
-        new_space(rest[0])
+    elif cmd == "new" and rest:
+        name = None
+        if rest[0].startswith("--name="):
+            name = rest.pop(0).split("=", 1)[1]
+        elif rest[0] == "--name" and len(rest) > 1:
+            name = rest[1]; rest = rest[2:]
+        new_space(rest, name)
     elif cmd in ("toggle", "on", "off") and len(rest) == 1:
         set_space(rest[0], {"toggle": None, "on": True, "off": False}[cmd])
     elif cmd == "head" and len(rest) == 1 and rest[0] in ("on", "off", "toggle"):
@@ -865,8 +992,27 @@ def main(argv):
         sling_tool(rest)
     elif cmd == "workers":
         workers(lead_space())
-    elif cmd == "worker" and len(rest) >= 3:
-        new_worker(lead_space(), rest[0], rest[1], " ".join(rest[2:]))
+    elif cmd == "worker" and rest:
+        wt = None
+        while rest and rest[0].startswith("--"):
+            flag = rest.pop(0)
+            if flag == "--here":
+                wt = False
+            elif flag == "--worktree":
+                wt = True
+            elif flag.startswith("--worktree="):
+                wt = flag.split("=", 1)[1] or True
+            else:
+                raise SystemExit(f"unknown flag {flag}")
+        if len(rest) < 3:
+            raise SystemExit('usage: shepherd worker [--worktree[=branch] | --here] <name> <folder> "<task>"')
+        new_worker(lead_space(), rest[0], rest[1], " ".join(rest[2:]), wt)
+    elif cmd == "folders":
+        sid = lead_space()
+        print("folders:\n" + "\n".join("  " + f for f in space_folders(sid)))
+        print("repos:\n" + "\n".join("  " + r for r in space_repos(sid)))
+    elif cmd == "worktrees":
+        lead_worktrees(lead_space(), rest)
     elif cmd == "read" and rest:
         check_agent(lead_space(), rest[0])
         print(screen(rest[0], lines=int(rest[1]) if len(rest) > 1 else 80, chars=10000))

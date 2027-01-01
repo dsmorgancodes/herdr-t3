@@ -65,7 +65,9 @@
     "ctrl-alt-]": "t3-tabs.tab-next",
     "ctrl-shift-tab": "t3-tabs.tab-prev",
     "cmd-shift-[": "t3-tabs.tab-prev",
-    "ctrl-alt-[": "t3-tabs.tab-prev"
+    "ctrl-alt-[": "t3-tabs.tab-prev",
+    "cmd-alt-g": "review.repo:next",
+    "cmd-alt-shift-g": "review.repo:prev"
   },
   "mod:t3-picker": {
     "cmd-w": "overlay.close",

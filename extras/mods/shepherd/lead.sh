@@ -3,6 +3,13 @@
 # `shepherd` (workers, watchers, alerts) without asking. A shell stays when Claude exits, so
 # the Shepherd tab (and the space's watchers) stay until the tab is closed.
 space="$1"; root="$2"
+# A space made by New space starts this before its id is known here: read it from the terminal's labels.
+if [ -z "$space" ] && [ -n "$HC_TERMINAL_ID" ]; then
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    space="$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null | python3 -I -c 'import json,sys; print((json.load(sys.stdin).get("labels") or {}).get("herdr.space",""))' 2>/dev/null)"
+    [ -n "$space" ] && break; sleep 0.5
+  done
+fi
 here="$(cd "$(dirname "$0")" && pwd)"
 export SHEPHERD_SPACE="$space" PATH="$here:$PATH"
 cd "$root" 2>/dev/null || cd "$HOME"

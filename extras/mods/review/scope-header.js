@@ -75,7 +75,11 @@ export function scopeHeader(view, t, { trigger = true } = {}) {
   const steps = s.sha && view.page !== view.base && at >= 0;
   // The Review header's 40 bar: its buttons sm on chrome (t3-tokens「规则」R2, P7).
   const go = (id, icon, label, c) => ghostButton(view, t, id, { icon, label, act: (cx) => openReviewPage(view, `/commit/${c.sha}`, cx), disabled: !c, size: "sm", iconSize: 14, surface: "chrome" });
+  // This fork: which repo or worktree this is, since ⌘⌥G / ⌘⌥⇧G step through every one in the space.
+  const repoName = view.root ? view.root.split("/").filter(Boolean).pop() : "";
   return h_flex().id("review-scope-row").min_w(0).gap(12).items_center()
+    .when(Boolean(repoName), el => el.child(div().id("review-repo").flex_none().max_w(160).truncate().text_size(12.5).font_medium()
+      .text_color(t.foreground).tooltip(`${view.root}\n⌘⌥G next repo · ⌘⌥⇧G previous`).child(repoName)))
     .when(trigger, el => el.child(scopeButton(view, t, s)))
     .when(Boolean(s.sha), el => el.child(h_flex().flex_none().gap(GROUP_GAP).items_center()
       .child(div().id("review-sha").mr(4).text_size(12).text_color(t.dim).child(s.sha.slice(0, 7)))
