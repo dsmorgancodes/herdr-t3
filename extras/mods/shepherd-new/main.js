@@ -132,31 +132,49 @@ export default class ShepherdRow extends View {
       .child(div().child(label));
   }
 
+  wide(t, id, label, tip, onClick, color) {
+    return h_flex().id(id).flex_1().min_w(0).h(26).px(8).gap(6).items_center().justify_center().rounded(6).cursor_pointer()
+      .border(1).border_color(color ?? t.border).text_size(11.5).text_color(color ?? t.muted)
+      .hover((s) => s.bg(t.hover).text_color(color ?? t.foreground)).tooltip(tip).on_click((_e, cx) => onClick(cx))
+      .child(div().min_w(0).truncate().child(label));
+  }
+
   render() {
     const t = theme();
     if (props()?.overlay) return this.folders ? this.dialog(t) : div();
     const space = focused()?.space;
     const head = !!this.state?.head;
+    const paused = !!this.state?.pausedAll;
     const guard = !!(space && this.state?.spaces?.[space]?.on);
     const stopped = this.alerts.filter((a) => a.open && a.space === space && (a.kind === "sling" || a.kind === "pause"));
-    const row = h_flex().id("shepherd-row").size_full().items_center().gap(5).px(10).bg(t.chrome)
+    const arming = this.offUntil && Date.now() < this.offUntil;
+    const top = h_flex().id("shepherd-row").w_full().h(30).items_center().gap(5)
       .child(h_flex().id("shepherd-new-button").flex_1().min_w(0).h(26).px(7).gap(6).items_center().rounded(6).cursor_pointer()
         .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip("New project space (⌘⌥N): name it and pick its folders")
         .on_click(() => openOverlay(DIALOG))
         .child(div().flex_none().text_size(14).child("＋"))
-        .child(div().min_w(0).truncate().child("Shepherd")))
+        .child(div().min_w(0).truncate().child("New space")))
       .child(this.chip(t, "shepherd-guard", "Guard", guard && head,
         guard ? "Watchers are guarding this space. Click to stop (⌘⌥S)" : "Guard this space with a Shepherd and watchers (⌘⌥S)",
-        (cx) => space && this.act(cx, ["toggle", space])))
-      .child(this.chip(t, "shepherd-all", "All", head,
-        head ? "Head Shepherd on: guarded spaces are watched. Click to stop all (⌘⌥⇧S)" : "Head Shepherd off: no space is watched. Click to resume (⌘⌥⇧S)",
-        (cx) => this.act(cx, ["head", "toggle"])));
+        (cx) => space && this.act(cx, ["toggle", space])));
     if (stopped.length) {
-      row.child(this.chip(t, "shepherd-stopped", `⏸ ${stopped.length}`, true,
+      top.child(this.chip(t, "shepherd-stopped", `⏸ ${stopped.length}`, true,
         `${stopped.map((a) => `${a.agent}: ${a.reason}`).join("\n")}\nClick to go to it. Ask the Shepherd for the Slingshot's course.`,
         () => run("pane.focus", { terminal: stopped[0].agent }), t.blocked));
     }
-    return row;
+    const bottom = h_flex().id("shepherd-all-row").w_full().h(30).items_center().gap(5)
+      .child(this.wide(t, "shepherd-pause-all", paused ? "▶ Resume all" : "⏸ Pause all",
+        paused ? "Tell the agents paused by Pause all to carry on, and turn the watchers back on (⌘⌥P)"
+               : "Stop every working agent's turn, in every space, and the watchers (⌘⌥P). Nothing is closed.",
+        (cx) => this.act(cx, [paused ? "resume-all" : "pause-all"]), paused ? t.working : null))
+      .child(this.wide(t, "shepherd-off-all", arming ? "Click to confirm" : "⏻ Turn off all",
+        arming ? "Ends every agent in every space, Shepherds too. Their conversations can be resumed later (claude --resume)."
+               : "End every agent in every space, and the watchers. Asks you to click again first.",
+        (cx) => {
+          if (!arming) { this.offUntil = Date.now() + 4000; cx.notify(); cx.timer.after(4100, (cx) => cx.notify()); return; }
+          this.offUntil = 0; this.act(cx, ["off-all"]);
+        }, arming ? t.blocked : null));
+    return v_flex().id("shepherd-block").size_full().px(10).py(2).gap(2).justify_center().bg(t.chrome).child(top).child(bottom);
   }
 }

@@ -223,7 +223,7 @@ export const reviewRepo = async (space = activeSpaceId()) => {
 async function firstCheckout(sp) {
   const st = await readTextFile(`${home()}/.local/state/shepherd/state.json`).then(JSON.parse).catch(() => null);
   const cfg = st?.spaces?.[sp.id];
-  const folders = cfg?.folders?.length ? cfg.folders : cfg?.root ? [cfg.root] : sp.folder ? [sp.folder] : [];
+  const folders = cfg?.folders?.length ? cfg.folders : cfg?.root ? [cfg.root] : sp.folder && sp.folder !== home() ? [sp.folder] : [];
   for (const f of folders) {
     const found = await exec("find", [f, "-maxdepth", "3", "(", "-name", "node_modules", "-prune", ")", "-o", "-name", ".git", "-print"]).catch(() => null);
     const first = (found?.stdout ?? "").split("\n").filter(Boolean).sort()[0];

@@ -159,7 +159,8 @@ jq -e --slurpfile old "$layout_input" --argjson review_extra "$review_extra" --a
   | (if $review_extra then (.. | objects | select(.id? == "panel-body") | .children) |= (. + [{ id: "review", type: "block", content: { mod: "review" } }]) else . end)
   | (if $shepherd then (.. | objects | select(.id? == "sidebar") | .children) |= (
       (map(.id) | index("sidebar-footer")) as $i
-      | if $i == null or any(.[]; .id == "shepherd-new") then . else .[0:$i] + [{ id: "shepherd-new", type: "block", size: { px: 40 }, content: { mod: "shepherd-new" } }] + .[$i:] end
+      | if $i == null then . elif any(.[]; .id == "shepherd-new") then map(if .id == "shepherd-new" then .size = { px: 68 } else . end)
+        else .[0:$i] + [{ id: "shepherd-new", type: "block", size: { px: 68 }, content: { mod: "shepherd-new" } }] + .[$i:] end
     ) else . end)
   | (if $wallpaper then .options.home.choices += [{ value: "asciicn-wallpaper", label: "Wallpaper" }] else . end)
   | (.. | objects | select((.id | strings) and .type == "stack")) |= (
@@ -210,7 +211,7 @@ fi
 [ "$theme_export" = false ] || copy_mod "$src/extras/mods/t3-theme-export/" "$app/mods/t3-theme-export/"
 # The Shepherd extra: config.json is the person's own; its state lives in ~/.local/state/shepherd.
 if [ "$shepherd" = true ]; then
-  for m in shepherd shepherd-new shepherd-toggle shepherd-head; do copy_mod --exclude config.json --exclude __pycache__ "$src/extras/mods/$m/" "$app/mods/$m/"; done
+  for m in shepherd shepherd-new shepherd-toggle shepherd-head shepherd-pause; do copy_mod --exclude config.json --exclude __pycache__ "$src/extras/mods/$m/" "$app/mods/$m/"; done
 fi
 [ ! -d "$app/mods/asciicn-wallpaper" ] || copy_mod "$src/extras/mods/asciicn-wallpaper/" "$app/mods/asciicn-wallpaper/"
 for t in "$src"/extras/themes/*.json; do [ ! -f "$app/themes/$(basename "$t")" ] || cp "$t" "$app/themes/"; done

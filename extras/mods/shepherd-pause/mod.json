@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 1, "height": 1, "frame": "none" },
+  "palette": [
+    { "title": "Shepherd: pause all agents / resume", "command": "mod.open", "args": { "name": "shepherd-pause" }, "words": "stop everything halt resume agents" }
+  ]
+}

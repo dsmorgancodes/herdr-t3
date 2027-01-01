@@ -46,6 +46,8 @@ Install: copy `extras/mods/asciicn-wallpaper` into `~/.config/herdr-app/mods/` a
 
 **New project space** (**＋ Shepherd**, `cmd-alt-n`): name the space and add one or more folders; the Shepherd's tab comes first. Workers share **Agents** tabs, four to a tab as a grid, and get their own git worktree (under the header folder's `worktrees/`, on a `shepherd/<name>` branch) when another agent already works in that checkout (`"worktrees": "auto" | "always" | "never"` in the Shepherd's `config.json`). **Review** (`cmd-shift-g`) starts on the first repo of the space's folders when the tab isn't in one; `cmd-alt-g` / `cmd-alt-shift-g` step through every repo and worktree in them, with the repo's name at the left of Review's header.
 
+The sidebar block's second row: **⏸ Pause all** (`cmd-alt-p`) stops every working agent's turn in every space and the watchers, and becomes **▶ Resume all**, which tells those agents to carry on; **⏻ Turn off all** ends every agent (click twice). Workers can be any installed agent: `shepherd worker --agent=grok|antigravity|gemini|copilot|qwen|opencode …`, Claude Code by default (`defaultAgent`, and more in `agents`, in `config.json`).
+
 ## Theme and settings
 
 The layout sets no theme: yours stays. `extras/themes/` holds two light and dark pairs if you want them:

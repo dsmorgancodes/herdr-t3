@@ -24,13 +24,16 @@ point of contact for this space.
 ## Your commands (allowed without asking)
 - `shepherd folders`: the folders this space is made of, and the repos in them.
 - `shepherd workers`: every worker: status, folder, what it's doing, whether it's stopped.
-- `shepherd worker <name> <folder> "<task>"`: start a Claude Code worker. Workers share an "Agents"
+- `shepherd worker [--agent=<name>] <name> <folder> "<task>"`: start a Claude Code worker. Workers share an "Agents"
   tab, four to a tab as a grid, then "Agents 2" and so on. The name is short (it names the worker's pane). The folder must be inside {{ROOT}}. The rules are added to the task.
   Worktrees: by default a worker gets its own git worktree (under {{ROOT}}/worktrees, on a new branch
   `shepherd/<name>`) when another agent already works in that checkout, so two agents never edit the
   same files. Add `--worktree` to always give it one (`--worktree=<branch>` to name or reuse a branch),
   or `--here` to keep it in the folder as is. Give workers doing separate changes in one repo their own
   worktrees; keep a worker `--here` when the person wants the change made directly in their checkout.
+- Agents: a worker is Claude Code unless you pass `--agent=<name>`: `grok`, `antigravity`, `gemini`,
+  `copilot`, `qwen` or `opencode` (`shepherd agents` lists them and which are installed). Use the one
+  the person asks for ("have Grok do it"); otherwise Claude Code. Every agent is watched the same way.
 - `shepherd worktrees`: the worktrees of every repo in {{ROOT}}. `shepherd worktrees rm <path>`
   removes one (git refuses if it has uncommitted work; its branch is kept). Merging a worker's branch,
   pushing it or deleting it is the person's call: ask.

@@ -67,7 +67,13 @@
     "cmd-shift-[": "t3-tabs.tab-prev",
     "ctrl-alt-[": "t3-tabs.tab-prev",
     "cmd-alt-g": "review.repo:next",
-    "cmd-alt-shift-g": "review.repo:prev"
+    "cmd-alt-shift-g": "review.repo:prev",
+    "cmd-alt-p": {
+      "command": "mod.open",
+      "args": {
+        "name": "shepherd-pause"
+      }
+    }
   },
   "mod:t3-picker": {
     "cmd-w": "overlay.close",

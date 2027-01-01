@@ -40,7 +40,7 @@ const KEEP = 3;
 async function checkouts(space) {
   const st = await readTextFile(`${home()}/.local/state/shepherd/state.json`).then(JSON.parse).catch(() => null);
   const cfg = st?.spaces?.[space], sp = spaces().find(x => x.id === space);
-  const folders = cfg?.folders?.length ? cfg.folders : cfg?.root ? [cfg.root] : sp?.folder ? [sp.folder] : [];
+  const folders = cfg?.folders?.length ? cfg.folders : cfg?.root ? [cfg.root] : sp?.folder && sp.folder !== home() ? [sp.folder] : [];
   const out = [];
   for (const f of folders) {
     const found = await exec("find", [f, "-maxdepth", "3", "(", "-name", "node_modules", "-prune", ")", "-o", "-name", ".git", "-print"]).catch(() => null);

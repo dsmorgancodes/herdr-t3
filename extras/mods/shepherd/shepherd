@@ -33,7 +33,7 @@ The Shepherd's commands (SHEPHERD_SPACE set by lead.sh):
   shepherd watcher add|rm <folder> | watcher ls
 State lives in ~/.local/state/shepherd.
 """
-import datetime, hashlib, json, os, re, select, subprocess, sys, time
+import datetime, hashlib, json, os, re, select, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 STATE_DIR = os.path.expanduser("~/.local/state/shepherd")
@@ -414,6 +414,69 @@ def new_space(folders, name=None):
     print(json.dumps({"space": target, "name": name, "root": root, "folders": folders, "on": True}))
 
 
+def all_agents():
+    """Every agent in every local space: (terminal, pane, status)."""
+    out = []
+    for sp in local_spaces():
+        for t in sp.get("tabs", []):
+            for term in t.get("terminals", []):
+                if term.get("app"):
+                    out.append((term["terminal"], term.get("pane"), term.get("status")))
+    return out
+
+
+def pause_all():
+    """Stop every working agent's turn and the watchers; `resume` picks up where they were."""
+    st = state()
+    paused = []
+    for addr, _pane, status in all_agents():
+        if status == "working":
+            sh("hc", "interrupt", addr, "--timeout", "5", timeout=30)
+            paused.append(addr)
+    st["paused"] = sorted(set(st.get("paused", []) + paused))
+    st["pausedAll"] = True
+    st["head"] = False
+    save(STATE, st)
+    apply()
+    print(json.dumps({"paused": paused}))
+
+
+def resume_all():
+    st = state()
+    stopped = {a["agent"] for a in alerts() if a.get("open")}
+    resumed = []
+    for addr in st.pop("paused", []):
+        if live(addr) and addr not in stopped:  # one the Slingshot stopped waits for the person
+            sh("hc", "send", addr, "Carry on with what you were doing before the pause.", timeout=60)
+            resumed.append(addr)
+    st["pausedAll"] = False
+    st["head"] = True
+    save(STATE, st)
+    apply()
+    print(json.dumps({"resumed": resumed}))
+
+
+def off_all():
+    """End every agent in every space (their conversations can be resumed), and every watcher."""
+    ended = []
+    for addr, pane, _status in all_agents():
+        if addr == os.environ.get("HC_TERMINAL_ID"):
+            continue  # never the caller itself
+        if pane:
+            try:
+                app("do", "pane.close", "--pane", pane)
+            except Exception:
+                sh("hc", "kill", addr)
+        else:
+            sh("hc", "kill", addr)
+        ended.append(addr)
+    st = state()
+    st["head"] = False; st["pausedAll"] = False; st["paused"] = []
+    save(STATE, st)
+    apply()
+    print(json.dumps({"ended": ended}))
+
+
 def set_head(on):
     st = state()
     st["head"] = (not st["head"]) if on is None else on
@@ -779,6 +842,30 @@ def workers(space_id):
 
 PANES_PER_TAB = 4
 
+# The agents a worker can be, and how each starts with a task typed in. config.json "agents" adds or
+# overrides entries the same way: {"name": ["program", "flag", "{task}"]}.
+AGENTS = {
+    "claude": ["claude", "{task}"],
+    "grok": ["grok", "{task}"],
+    "antigravity": ["agy", "-i", "{task}"],
+    "gemini": ["gemini", "-i", "{task}"],
+    "copilot": ["copilot", "-i", "{task}"],
+    "qwen": ["qwen", "-i", "{task}"],
+    "opencode": ["opencode", "--prompt", "{task}"],
+}
+ALIASES = {"claude-code": "claude", "agy": "antigravity", "gemini-cli": "gemini"}
+
+
+def agent_argv(agent, task):
+    table = {**AGENTS, **(config().get("agents") or {})}
+    name = ALIASES.get((agent or "claude").lower(), (agent or "claude").lower())
+    if name not in table:
+        raise SystemExit(f"unknown agent {agent!r}: one of {', '.join(sorted(table))} (add others in config.json \"agents\")")
+    argv = [a.replace("{task}", task) for a in table[name]]
+    if not shutil.which(argv[0]):
+        raise SystemExit(f"{argv[0]} isn't installed (needed for {name})")
+    return name, argv
+
 
 def slug(text):
     return re.sub(r"[^a-z0-9._-]+", "-", text.lower()).strip("-.") or "worker"
@@ -831,8 +918,10 @@ def make_worktree(space_id, folder, name, branch=None):
     return (inner if os.path.isdir(inner) else path, branch, made_from)
 
 
-def new_worker(space_id, name, folder, task, worktree=None):
-    """worktree: None = follow config, False = --here, True = --worktree, or a branch name."""
+def new_worker(space_id, name, folder, task, worktree=None, agent=None):
+    """worktree: None = follow config, False = --here, True = --worktree, or a branch name.
+    agent: claude (default), grok, antigravity, gemini, copilot, qwen, opencode, or one from config.json."""
+    agent_argv(agent or config().get("defaultAgent"), "")  # an unknown or missing agent stops here, before any worktree
     folder = os.path.realpath(os.path.expanduser(folder))
     if not os.path.isdir(folder):
         raise SystemExit(f"not a folder: {folder}")
@@ -852,6 +941,7 @@ def new_worker(space_id, name, folder, task, worktree=None):
     task = (f"{task}{where}\n\nYou are a worker in a shepherded space; the Shepherd (another agent) gave you this task and "
             f"may message you. Follow the rules in: {rules}. Ask before anything those rules reserve for the person.")
     name = name[:24]
+    agent, argv = agent_argv(agent or config().get("defaultAgent"), task)
     # Workers share "Agents" tabs, up to PANES_PER_TAB each, as a grid: 1 | 2 over 3 | 4.
     tabs = [t for t in (space_info(space_id) or {}).get("tabs", []) if re.fullmatch(r"Agents( \d+)?", t.get("name") or "")]
     tab = next((t for t in tabs if 0 < len(t.get("terminals") or []) < PANES_PER_TAB), None)
@@ -859,7 +949,7 @@ def new_worker(space_id, name, folder, task, worktree=None):
         n = len(tabs) + 1
         tab_name = "Agents" if n == 1 else f"Agents {n}"
         made = app("do", "tab.new", "--space", space_id, "--name", tab_name, "--folder", folder,
-                   "--argv", json.dumps(["claude"]), "--task", task, "--focus", "false")
+                   "--argv", json.dumps(argv), "--focus", "false")
     else:
         tab_name = tab["name"]
         # In the order they were made (addresses count up in base 36), not the order Herdr lists them.
@@ -867,12 +957,12 @@ def new_worker(space_id, name, folder, task, worktree=None):
         k = len(panes_)
         direction, beside = {1: ("right", 0), 2: ("down", 0), 3: ("down", 1)}[k]
         made = app("do", "pane.split", "--direction", direction, "--pane", panes_[min(beside, k - 1)],
-                   "--argv", json.dumps(["sh", "-c", 'cd "$1" && exec claude "$2"', "sh", folder, task]))
+                   "--argv", json.dumps(["sh", "-c", 'cd "$1" && shift && exec "$@"', "sh", folder, *argv]))
     pane = made.get("pane") or next((t["pane"] for t in (space_info(space_id) or {}).get("tabs", []) for t in t.get("terminals") or []
                                      if t.get("terminal") == made.get("terminal")), None)
     if pane:
         app("do", "pane.rename", "--pane", pane, "--name", name)
-    print(f"worker {made.get('terminal')} '{name}' started in tab '{tab_name}' ({folder})"
+    print(f"worker {made.get('terminal')} '{name}' ({agent}) started in tab '{tab_name}' ({folder})"
           + (f", worktree branch {branch}" if worktree else ""))
 
 
@@ -969,6 +1059,12 @@ def main(argv):
         set_space(rest[0], {"toggle": None, "on": True, "off": False}[cmd])
     elif cmd == "head" and len(rest) == 1 and rest[0] in ("on", "off", "toggle"):
         set_head({"toggle": None, "on": True, "off": False}[rest[0]])
+    elif cmd == "pause-all":
+        pause_all()
+    elif cmd == "resume-all":
+        resume_all()
+    elif cmd == "off-all":
+        off_all()
     elif cmd == "apply":
         st = apply()
         print(json.dumps({"head": st["head"], "leads": st["leads"], "watchers": st["watchers"]}))
@@ -993,7 +1089,7 @@ def main(argv):
     elif cmd == "workers":
         workers(lead_space())
     elif cmd == "worker" and rest:
-        wt = None
+        wt, agent = None, None
         while rest and rest[0].startswith("--"):
             flag = rest.pop(0)
             if flag == "--here":
@@ -1002,11 +1098,17 @@ def main(argv):
                 wt = True
             elif flag.startswith("--worktree="):
                 wt = flag.split("=", 1)[1] or True
+            elif flag.startswith("--agent="):
+                agent = flag.split("=", 1)[1]
             else:
                 raise SystemExit(f"unknown flag {flag}")
         if len(rest) < 3:
-            raise SystemExit('usage: shepherd worker [--worktree[=branch] | --here] <name> <folder> "<task>"')
-        new_worker(lead_space(), rest[0], rest[1], " ".join(rest[2:]), wt)
+            raise SystemExit('usage: shepherd worker [--agent=<name>] [--worktree[=branch] | --here] <name> <folder> "<task>"')
+        new_worker(lead_space(), rest[0], rest[1], " ".join(rest[2:]), wt, agent)
+    elif cmd == "agents":
+        table = {**AGENTS, **(config().get("agents") or {})}
+        for n, a in sorted(table.items()):
+            print(f"{n:12} {'installed' if shutil.which(a[0]) else 'not installed':14} {' '.join(a)}")
     elif cmd == "folders":
         sid = lead_space()
         print("folders:\n" + "\n".join("  " + f for f in space_folders(sid)))
