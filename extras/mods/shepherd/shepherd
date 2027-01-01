@@ -737,6 +737,9 @@ def workers(space_id):
     print("\n".join(rows) or "no workers yet")
 
 
+PANES_PER_TAB = 4
+
+
 def new_worker(space_id, name, folder, task):
     folder = os.path.realpath(os.path.expanduser(folder))
     if not os.path.isdir(folder):
@@ -747,9 +750,28 @@ def new_worker(space_id, name, folder, task):
     rules = ", ".join(rules_files(space_id))
     task = (f"{task}\n\nYou are a worker in a shepherded space; the Shepherd (another agent) gave you this task and "
             f"may message you. Follow the rules in: {rules}. Ask before anything those rules reserve for the person.")
-    made = app("do", "tab.new", "--space", space_id, "--name", name[:24], "--folder", folder,
-               "--argv", json.dumps(["claude"]), "--task", task, "--focus", "false")
-    print(f"worker {made.get('terminal')} started in tab '{name[:24]}' ({folder})")
+    name = name[:24]
+    # Workers share "Agents" tabs, up to PANES_PER_TAB each, as a grid: 1 | 2 over 3 | 4.
+    tabs = [t for t in (space_info(space_id) or {}).get("tabs", []) if re.fullmatch(r"Agents( \d+)?", t.get("name") or "")]
+    tab = next((t for t in tabs if 0 < len(t.get("terminals") or []) < PANES_PER_TAB), None)
+    if tab is None:
+        n = len(tabs) + 1
+        tab_name = "Agents" if n == 1 else f"Agents {n}"
+        made = app("do", "tab.new", "--space", space_id, "--name", tab_name, "--folder", folder,
+                   "--argv", json.dumps(["claude"]), "--task", task, "--focus", "false")
+    else:
+        tab_name = tab["name"]
+        # In the order they were made (addresses count up in base 36), not the order Herdr lists them.
+        panes_ = [t["pane"] for t in sorted(tab["terminals"], key=lambda t: int(t["terminal"][1:], 36))]
+        k = len(panes_)
+        direction, beside = {1: ("right", 0), 2: ("down", 0), 3: ("down", 1)}[k]
+        made = app("do", "pane.split", "--direction", direction, "--pane", panes_[min(beside, k - 1)],
+                   "--argv", json.dumps(["sh", "-c", 'cd "$1" && exec claude "$2"', "sh", folder, task]))
+    pane = made.get("pane") or next((t["pane"] for t in (space_info(space_id) or {}).get("tabs", []) for t in t.get("terminals") or []
+                                     if t.get("terminal") == made.get("terminal")), None)
+    if pane:
+        app("do", "pane.rename", "--pane", pane, "--name", name)
+    print(f"worker {made.get('terminal')} '{name}' started in tab '{tab_name}' ({folder})")
 
 
 def lead_tell(space_id, address, message):

@@ -22,8 +22,8 @@ point of contact for this space.
 
 ## Your commands (allowed without asking)
 - `shepherd workers`: every worker: status, folder, what it's doing, whether it's stopped.
-- `shepherd worker <name> <folder> "<task>"`: start a Claude Code worker in its own tab. The name is
-  short (it is the tab's name). The folder must be inside {{ROOT}}. The rules are added to the task.
+- `shepherd worker <name> <folder> "<task>"`: start a Claude Code worker. Workers share an "Agents"
+  tab, four to a tab as a grid, then "Agents 2" and so on. The name is short (it names the worker's pane). The folder must be inside {{ROOT}}. The rules are added to the task.
 - `shepherd read <agent> [lines]`: a worker's screen.
 - `shepherd tell <agent> "<message>"`: message a worker (it's typed in and sent).
 - `shepherd wait <agent> [seconds]`: wait up to 110s for it to stop working, then its last lines.
