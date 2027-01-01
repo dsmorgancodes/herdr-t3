@@ -49,15 +49,28 @@ export async function checkouts(space) {
   return out;
 }
 
-/** The page a checkout opens on: its branch's Changes against its upstream; with none (a local-only repo, a worker's
- *  worktree branch), against the branch its main checkout is on; else its uncommitted changes. */
+/** The page a checkout opens on. The daemon compares a branch with the repo's default branch (origin/HEAD, else main or
+ *  master) and has no review for that branch against itself, so: another branch against the default; the default branch
+ *  (or a repo with none) against its upstream, which shows what isn't pushed; a local-only branch against the branch its
+ *  main checkout is on; else the uncommitted changes. */
 export async function openingPage(root, branch, base) {
   if (!branch) return "/worktree";
   if (base) return changesPage(base, branch);
+  const dflt = await defaultBranch(root);
+  if (dflt && dflt !== branch) return changesPage(null, branch);
   const up = await git(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-  if (up.code === 0) return changesPage(null, branch);
+  if (up.code === 0) return changesPage(up.stdout.trim(), branch);
   const main = await mainBranch(root);
   return main && main !== branch ? changesPage(main, branch) : "/worktree";
+}
+
+async function defaultBranch(root) {
+  const head = await git(root, ["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]);
+  if (head.code === 0 && head.stdout.trim()) return head.stdout.trim().replace(/^origin\//, "");
+  for (const name of ["main", "master"])
+    for (const ref of [`refs/remotes/origin/${name}`, `refs/heads/${name}`])
+      if ((await git(root, ["show-ref", "--verify", "--quiet", ref])).code === 0) return name;
+  return null;
 }
 
 async function mainBranch(root) {
