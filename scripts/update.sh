@@ -142,8 +142,11 @@ if [ -d "$app/mods/pulls-review" ]; then review_extra=true; fi
 if [ -d "$app/mods/t3-theme-export" ]; then theme_export=true; fi
 wallpaper=false
 if [ -d "$app/mods/asciicn-wallpaper" ]; then wallpaper=true; fi
+# The Shepherd extra (this fork): its sidebar row goes right before sidebar-footer.
+shepherd=false
+if [ -d "$app/mods/shepherd-new" ]; then shepherd=true; fi
 require_object "$src/layouts/herdr-t3.json" "$src/layouts/herdr-t3.json"
-jq -e --slurpfile old "$layout_input" --argjson review_extra "$review_extra" --argjson theme_export "$theme_export" --argjson wallpaper "$wallpaper" '
+jq -e --slurpfile old "$layout_input" --argjson review_extra "$review_extra" --argjson theme_export "$theme_export" --argjson wallpaper "$wallpaper" --argjson shepherd "$shepherd" '
     $old[0] as $old
   | [$old | .. | objects | .focus? | objects | .color][0] as $c
   | ([$old | .. | objects | select((.id | strings) and .active) | {(.id): .active}] | add // {}) as $active
@@ -154,6 +157,10 @@ jq -e --slurpfile old "$layout_input" --argjson review_extra "$review_extra" --a
   | (if $review_extra and $review then (.. | objects | select(.id? == "tabs-row") | .children) |= ((map(.id) | index("tabs-end")) as $i | .[0:$i] + [$review] + .[$i:]) else . end)
   | (if $theme_export and $export then (.. | objects | select(.id? == "work") | .children) |= (. + [$export]) else . end)
   | (if $review_extra then (.. | objects | select(.id? == "panel-body") | .children) |= (. + [{ id: "review", type: "block", content: { mod: "review" } }]) else . end)
+  | (if $shepherd then (.. | objects | select(.id? == "sidebar") | .children) |= (
+      (map(.id) | index("sidebar-footer")) as $i
+      | if $i == null or any(.[]; .id == "shepherd-new") then . else .[0:$i] + [{ id: "shepherd-new", type: "block", size: { px: 40 }, content: { mod: "shepherd-new" } }] + .[$i:] end
+    ) else . end)
   | (if $wallpaper then .options.home.choices += [{ value: "asciicn-wallpaper", label: "Wallpaper" }] else . end)
   | (.. | objects | select((.id | strings) and .type == "stack")) |= (
       $active[.id] as $choice | if $choice and any(.children[]?; .id == $choice) then .active = $choice else . end
@@ -174,6 +181,7 @@ missing=$(printf '%s\n' "$used_mods" | while IFS= read -r m; do
     (review|pulls-review) [ "$review_extra" = false ] || dir="$src/extras/mods/$m" ;;
     (t3-theme-export) [ "$theme_export" = false ] || dir="$src/extras/mods/$m" ;;
     (asciicn-wallpaper) [ ! -d "$dir" ] || dir="$src/extras/mods/$m" ;;
+    (shepherd-new) [ "$shepherd" = false ] || dir="$src/extras/mods/$m" ;;
   esac
   [ -f "$dir/main.js" ] || printf '%s\n' "$dir/main.js"
 done)
@@ -200,6 +208,10 @@ if [ "$review_extra" = true ]; then
   for m in pulls-review review; do copy_mod --exclude config.json "$src/extras/mods/$m/" "$app/mods/$m/"; done
 fi
 [ "$theme_export" = false ] || copy_mod "$src/extras/mods/t3-theme-export/" "$app/mods/t3-theme-export/"
+# The Shepherd extra: config.json is the person's own; its state lives in ~/.local/state/shepherd.
+if [ "$shepherd" = true ]; then
+  for m in shepherd shepherd-new shepherd-toggle shepherd-head; do copy_mod --exclude config.json --exclude __pycache__ "$src/extras/mods/$m/" "$app/mods/$m/"; done
+fi
 [ ! -d "$app/mods/asciicn-wallpaper" ] || copy_mod "$src/extras/mods/asciicn-wallpaper/" "$app/mods/asciicn-wallpaper/"
 for t in "$src"/extras/themes/*.json; do [ ! -f "$app/themes/$(basename "$t")" ] || cp "$t" "$app/themes/"; done
 

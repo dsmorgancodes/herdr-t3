@@ -1,0 +1,875 @@
+#!/usr/bin/env python3
+"""The Shepherd, its watchers and its Slingshot.
+
+A shepherded space oversees a header folder and every repo in it.
+- The Shepherd: a Claude Code conversation in the space's Shepherd tab (lead.sh, LEAD.md). The person
+  talks to it; it splits work into tasks, appoints worker agents (one tab each), directs and checks
+  them, and appoints extra watchers when one part of the space gets busy.
+- Watchers (sub-shepherds): Copilot loops out of sight (sub-shepherd.sh, BRIEF.md). One watches the
+  whole space; each extra one watches the agents under one folder, and the main one leaves those.
+  A watcher stops an agent that is about to break a rule (sling).
+- The Slingshot: one Copilot run per stop (slingshot.sh, SLINGSHOT.md). It works out what went wrong
+  and a course of action. Only the person restarts a stopped agent: from the panel, or by telling
+  the Shepherd to.
+
+Control (the panel, the keys, you):
+  shepherd status [space]          JSON for the panel
+  shepherd new <folder>            a shepherded space over that header folder (or back to its space)
+  shepherd toggle|on|off <space>   switch one space's watchers (on also starts its Shepherd)
+  shepherd head on|off|toggle      every space's watchers off, or back on
+  shepherd apply                   start or stop processes to match the switches
+  shepherd resume <agent> [text]   clear the stop and send "continue" (or the text)
+  shepherd dismiss <agent>         clear the stop and leave the agent as it is
+
+The Shepherd's commands (SHEPHERD_SPACE set by lead.sh):
+  shepherd workers                 the space's agents: status, folder, what they're doing
+  shepherd worker <name> <folder> <task...>   a new Claude Code worker in its own tab
+  shepherd read <agent> [lines]    an agent's screen
+  shepherd tell <agent> <message>  send a worker a message (never a stopped one)
+  shepherd wait <agent> [seconds]  wait until it stops working (default 100s), then its last lines
+  shepherd stop <agent>            press its stop key
+  shepherd close <agent>           close a finished worker's pane
+  shepherd alerts                  stopped agents and the Slingshot's courses
+  shepherd watcher add|rm <folder> | watcher ls
+State lives in ~/.local/state/shepherd.
+"""
+import datetime, hashlib, json, os, re, select, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+STATE_DIR = os.path.expanduser("~/.local/state/shepherd")
+STATE = os.path.join(STATE_DIR, "state.json")
+ALERTS = os.path.join(STATE_DIR, "alerts.json")
+RUNS = os.path.join(STATE_DIR, "runs.json")
+DEFAULTS = {"model": "claude-haiku-4.5", "slingshotModel": None, "maxRunsPerDay": 30,
+            "maxSlingsPerDay": 20, "minGapSeconds": 30, "maxWaitSeconds": 240, "maxWatchersPerSpace": 4}
+SCREEN_LINES, SCREEN_CHARS = 40, 3000
+SKIP_DIRS = {"node_modules", ".venv", "venv", ".git", "dist", "build", ".next", "target", "__pycache__"}
+
+
+# ---------- plumbing ----------
+
+def load(path, fallback):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return fallback
+
+
+def save(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
+def config():
+    return {**DEFAULTS, **load(os.path.join(HERE, "config.json"), {})}
+
+
+def sh(*cmd, timeout=30, cwd=None):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+
+
+def hc_json(*args, timeout=30):
+    r = sh("hc", *args, "--json", timeout=timeout)
+    try:
+        return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+    except Exception:
+        return None
+
+
+def app(*args):
+    r = sh("herdr-app", *args)
+    out = json.loads(r.stdout) if r.stdout.strip() else {}
+    if r.returncode != 0 or (isinstance(out, dict) and out.get("error")):
+        raise RuntimeError((out.get("error") if isinstance(out, dict) else None) or r.stderr.strip() or "herdr-app failed")
+    return out
+
+
+def local_spaces():
+    try:
+        return [s for s in app("ls").get("spaces", []) if not s.get("machine")]
+    except Exception:
+        return []
+
+
+def space_info(space_id, spaces=None):
+    return next((s for s in (spaces if spaces is not None else local_spaces()) if s["id"] == space_id), None)
+
+
+def pane_of(address, spaces=None):
+    for s in spaces if spaces is not None else local_spaces():
+        for t in s.get("tabs", []):
+            for term in t.get("terminals", []):
+                if term.get("terminal") == address:
+                    return term.get("pane")
+    return None
+
+
+def mark(address, name):
+    pane = pane_of(address)
+    if pane:
+        try:
+            app("do", "pane.rename", "--pane", pane, "--name", name)
+        except Exception:
+            pass
+
+
+def state():
+    st = load(STATE, {})
+    for k, v in (("head", False), ("spaces", {}), ("leads", {}), ("watchers", {})):
+        st.setdefault(k, v)
+    old = st.pop("subs", None)  # the first build's visible watchers: replaced by hidden ones
+    if old is not None:
+        for addr in old.values():
+            sh("hc", "kill", addr)
+        save(STATE, st)
+    return st
+
+
+def live(address):
+    t = hc_json("get", address) if address else None
+    return t if t and t.get("state") == "live" else None
+
+
+def snapshot():
+    """Every terminal with labels and status, as `hc events` reports them first."""
+    proc = subprocess.Popen(["hc", "events", "--json"], stdout=subprocess.PIPE, text=True)
+    try:
+        ready, _, _ = select.select([proc.stdout], [], [], 10)
+        line = proc.stdout.readline() if ready else ""
+    finally:
+        proc.terminate()
+    try:
+        return json.loads(line).get("terminals") or []
+    except Exception:
+        return []
+
+
+def notify_mac(title, subtitle, body):
+    script = ('on run argv\n display notification (item 3 of argv) with title (item 1 of argv) '
+              'subtitle (item 2 of argv) sound name "Basso"\nend run')
+    try:
+        sh("osascript", "-e", script, title, subtitle, body, timeout=10)
+    except Exception:
+        pass
+
+
+def today_count(kind, space_id, bump):
+    """Runs of `kind` (sub or sling) today for a space; bump=True takes one if under the cap."""
+    runs = load(RUNS, {})
+    today = datetime.date.today().isoformat()
+    key = f"{kind}:{space_id}"
+    r = runs.get(key, {})
+    n = r.get("n", 0) if r.get("day") == today else 0
+    if not bump:
+        return n
+    cap = config()["maxRunsPerDay" if kind == "sub" else "maxSlingsPerDay"]
+    if n >= cap:
+        return None
+    runs[key] = {"day": today, "n": n + 1}
+    save(RUNS, runs)
+    return n + 1
+
+
+def cwd_of(t):
+    """Where an agent works now: its running program's folder, else the terminal's."""
+    return ((t or {}).get("foreground") or {}).get("cwd") or (t or {}).get("cwd")
+
+
+def under(path, folder):
+    return bool(path and folder) and (path == folder or path.startswith(folder.rstrip("/") + "/"))
+
+
+# ---------- where a space works: its header folder and the repos in it ----------
+
+def repo_root(cwd):
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    r = sh("git", "-C", cwd, "rev-parse", "--show-toplevel", timeout=10)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def repos_under(root, depth=3):
+    found = []
+    if not root or not os.path.isdir(root):
+        return found
+    base = root.rstrip("/").count("/")
+    for d, dirs, files in os.walk(root):
+        if ".git" in dirs or ".git" in files:
+            found.append(d)
+        dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not x.startswith(".")] if d.count("/") - base < depth else []
+    return sorted(found)
+
+
+def space_root(space_id, st=None):
+    st = st or state()
+    return st["spaces"].get(space_id, {}).get("root") or (space_info(space_id) or {}).get("folder")
+
+
+def space_repos(space_id):
+    """Repos in the header folder, plus repos the space's terminals work in (cwd and --add-dir)."""
+    st = state()
+    roots = repos_under(st["spaces"].get(space_id, {}).get("root"))
+    for t in (space_info(space_id) or {}).get("tabs", []):
+        for term in t.get("terminals", []):
+            g = hc_json("get", term["terminal"])
+            argv = ((g or {}).get("foreground") or {}).get("argv") or []
+            dirs = [cwd_of(g)] + [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--add-dir"]
+            for d in dirs:
+                root = repo_root(d)
+                if root and root not in roots:
+                    roots.append(root)
+    return roots
+
+
+def rules_files(space_id):
+    """Universal rules, then SHEPHERD.md in the header folder and in each repo."""
+    files = [os.path.join(HERE, "RULES.md")]
+    if not space_id:
+        return files
+    root = state()["spaces"].get(space_id, {}).get("root")
+    for d in ([root] if root else []) + space_repos(space_id):
+        f = os.path.join(d, "SHEPHERD.md")
+        if os.path.isfile(f) and f not in files:
+            files.append(f)
+    return files
+
+
+def rules_text(space_id):
+    parts = []
+    root = state()["spaces"].get(space_id, {}).get("root")
+    if root:
+        parts.append(f"# This space oversees the header folder {root}. Agents working outside it are in the wrong place (rule 4).")
+    for f in rules_files(space_id):
+        try:
+            parts.append(f"# rules from {f}\n" + open(f).read().strip())
+        except Exception:
+            pass
+    return "\n\n".join(parts)
+
+
+# ---------- control ----------
+
+def run_term(argv, labels, cwd=STATE_DIR):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    args = []
+    for l in labels:
+        args += ["--label", l]
+    # --json goes before "--": anything after it is the program's own arguments.
+    r = sh("hc", "run", "--json", "--bg", "--keep", "--no-parent", "--outlive-parent", "--cwd", cwd, *args, "--", *argv)
+    try:
+        return json.loads(r.stdout).get("address") if r.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def start_lead(space_id, spaces=None):
+    """The Shepherd: a "Shepherd" tab holding only a Claude Code conversation. Watched like any agent."""
+    if not space_info(space_id, spaces):
+        return None
+    root = space_root(space_id) or os.path.expanduser("~")
+    made = app("do", "tab.new", "--space", space_id, "--name", "Shepherd", "--folder", root,
+               "--argv", json.dumps(["sh", os.path.join(HERE, "lead.sh"), space_id, root]), "--focus", "false")
+    addr = made.get("terminal")
+    if addr:
+        sh("hc", "label", addr, "shepherd.lead=1", f"shepherd.space={space_id}")
+    return addr
+
+
+def start_watcher(space_id, scope=""):
+    """Watchers run out of sight (no Herdr labels): the panel lists them and can peek."""
+    argv = ["sh", os.path.join(HERE, "sub-shepherd.sh"), space_id] + ([scope] if scope else [])
+    labels = ["shepherd.role=watcher", f"shepherd.space={space_id}"] + ([f"shepherd.scope={scope}"] if scope else [])
+    return run_term(argv, labels)
+
+
+def forget_closed(st):
+    """A Shepherd that ended (its tab closed, a crash) switches its space off and stops its watchers."""
+    for space_id, addr in list(st["leads"].items()):
+        if not live(addr):
+            del st["leads"][space_id]
+            for w in st["watchers"].pop(space_id, {}).values():
+                sh("hc", "kill", w)
+            if space_id in st["spaces"]:
+                st["spaces"][space_id]["on"] = False
+    return st
+
+
+def apply():
+    st = forget_closed(state())
+    spaces = local_spaces()
+    ids = {s["id"] for s in spaces}
+    for space_id in list(st["watchers"]):
+        cfg = st["spaces"].get(space_id, {})
+        guard = st["head"] and cfg.get("on") and space_id in ids
+        ws = st["watchers"][space_id]
+        for scope, addr in list(ws.items()):
+            if not (guard and (scope == "" or scope in cfg.get("scopes", []))) or not live(addr):
+                sh("hc", "kill", addr)
+                del ws[scope]
+        if not ws:
+            del st["watchers"][space_id]
+    for space_id, cfg in st["spaces"].items():
+        if space_id not in ids or not cfg.get("on"):
+            continue
+        if space_id not in st["leads"]:
+            addr = start_lead(space_id, spaces)
+            if addr:
+                st["leads"][space_id] = addr
+        if st["head"]:
+            ws = st["watchers"].setdefault(space_id, {})
+            for scope in [""] + cfg.get("scopes", []):
+                if scope not in ws:
+                    addr = start_watcher(space_id, scope)
+                    if addr:
+                        ws[scope] = addr
+    save(STATE, st)
+    return st
+
+
+def set_space(space_id, on, root=None, quiet=False):
+    st = forget_closed(state())
+    info = space_info(space_id)
+    if not info:
+        raise SystemExit(f"no local space {space_id}")
+    cur = st["spaces"].get(space_id, {})
+    if on is None:
+        on = not cur.get("on")
+    st["spaces"][space_id] = {**cur, "on": on, "name": info.get("name")}
+    if root:
+        st["spaces"][space_id]["root"] = root
+    if on:
+        st["head"] = True
+    save(STATE, st)
+    apply()
+    if not quiet:
+        print(json.dumps({"space": space_id, "name": info.get("name"), "on": on}))
+
+
+def show_shepherd(space_id):
+    try:
+        app("do", "space.select", "--id", space_id)
+        tab = next((t for t in (space_info(space_id) or {}).get("tabs", []) if t.get("name") == "Shepherd"), None)
+        if tab:
+            app("do", "tab.select", "--id", tab["id"])
+    except Exception:
+        pass
+
+
+def new_space(folder):
+    folder = os.path.realpath(os.path.expanduser(folder))
+    if not os.path.isdir(folder):
+        raise SystemExit(f"not a folder: {folder}")
+    st = state()
+    ids = {s["id"] for s in local_spaces()}
+    target = next((sid for sid, cfg in st["spaces"].items() if cfg.get("root") == folder and sid in ids), None)
+    if target:  # one shepherded space per header folder: picking it again goes back there
+        set_space(target, True, quiet=True)
+    else:
+        target = app("do", "space.new", "--name", os.path.basename(folder), "--folder", folder, "--tab", "home")["space"]
+        set_space(target, True, root=folder, quiet=True)
+    show_shepherd(target)
+    print(json.dumps({"space": target, "name": os.path.basename(folder), "on": True}))
+
+
+def set_head(on):
+    st = state()
+    st["head"] = (not st["head"]) if on is None else on
+    save(STATE, st)
+    apply()
+    print(json.dumps({"head": st["head"]}))
+
+
+def alerts():
+    return load(ALERTS, [])
+
+
+def update_alert(alert_id, **fields):
+    items = alerts()
+    for a in items:
+        if a["id"] == alert_id:
+            a.update(fields)
+    save(ALERTS, items[-200:])
+
+
+def close_alerts(address, how):
+    items = alerts()
+    for a in items:
+        if a["agent"] == address and a.get("open"):
+            a.update(open=False, closed=how, closed_at=int(time.time()))
+    save(ALERTS, items[-200:])
+
+
+def resume(address, text):
+    mark(address, "")
+    close_alerts(address, "restarted with the course" if text else "resumed")
+    sh("hc", "send", address, text or "continue")
+    print(f"restarted {address}")
+
+
+def dismiss(address):
+    mark(address, "")
+    close_alerts(address, "dismissed")
+    print(f"dismissed the stop on {address}")
+
+
+def settle_alerts():
+    """An agent the person started again themselves (its turn moved on) needs no mark."""
+    items, changed = alerts(), False
+    for a in items:
+        if a.get("open") and a["kind"] in ("pause", "sling"):
+            t = hc_json("get", a["agent"])
+            if not t or t.get("state") != "live" or (t.get("turn") or 0) > a.get("turn", 0):
+                a.update(open=False, closed="moved on", closed_at=int(time.time()))
+                changed = True
+                if t and t.get("state") == "live":
+                    mark(a["agent"], "")
+        if a.get("open") and a.get("slingshot") and a.get("course_state") == "assessing" and not live(a["slingshot"]):
+            a["course_state"] = "failed"
+            changed = True
+    if changed:
+        save(ALERTS, items[-200:])
+
+
+def status(space_id=None):
+    settle_alerts()
+    st = state()
+    if any(not live(a) for a in st["leads"].values()):
+        st = forget_closed(st)
+        save(STATE, st)
+    cfg = config()
+    out = {"head": st["head"], "spaces": st["spaces"], "alerts": alerts()[-50:],
+           "leads": {sid: {"address": a, "live": bool(live(a))} for sid, a in st["leads"].items()},
+           "watchers": {sid: [{"scope": sc, "address": a, "live": bool(live(a))} for sc, a in ws.items()]
+                        for sid, ws in st["watchers"].items()},
+           "runs": {sid: today_count("sub", sid, False) for sid in st["spaces"]},
+           "slings": {sid: today_count("sling", sid, False) for sid in st["spaces"]},
+           "maxRunsPerDay": cfg["maxRunsPerDay"], "maxSlingsPerDay": cfg["maxSlingsPerDay"]}
+    if space_id:
+        out["root"] = st["spaces"].get(space_id, {}).get("root")
+        out["repos"] = space_repos(space_id)
+        out["rules"] = rules_files(space_id)
+    print(json.dumps(out))
+
+
+# ---------- who a watcher watches ----------
+
+def in_space(t, by, space_id, depth=0):
+    if (t.get("labels") or {}).get("herdr.space") == space_id:
+        return True
+    p = by.get(t.get("parent") or "")
+    return bool(p) and depth < 8 and in_space(p, by, space_id, depth + 1)
+
+
+def flock(terminals, space_id, scope="", excluded=()):
+    """Live agents in the space (the Shepherd included), not watchers or slingshots.
+    A scoped watcher keeps those under its folder; the main one leaves those to the scoped ones."""
+    by = {t["address"]: t for t in terminals}
+    out = {}
+    for t in terminals:
+        labels = t.get("labels") or {}
+        if t.get("state") != "live" or not t.get("status") or not in_space(t, by, space_id):
+            continue
+        if labels.get("shepherd.role") or labels.get("herd.role") == "shepherd":
+            continue
+        cwd = cwd_of(t) or ""
+        if scope and not under(cwd, scope):
+            continue
+        if not scope and any(under(cwd, x) for x in excluded):
+            continue
+        out[t["address"]] = t
+    return out
+
+
+def screen(address, lines=SCREEN_LINES, chars=SCREEN_CHARS):
+    r = sh("hc", "read", address, "--lines", str(lines))
+    rows = [" ".join(re.sub(r"[─-▟]+", " ", l).split())[:240] for l in r.stdout.splitlines()]
+    return "\n".join(l for l in rows if l)[-chars:]
+
+
+def key(t):
+    s = t.get("status") or {}
+    return [s.get("state"), t.get("turn"), t.get("title")]
+
+
+def open_stops(space_id):
+    return {a["agent"]: a for a in alerts()
+            if a.get("open") and a["kind"] in ("pause", "sling") and a["space"] == space_id}
+
+
+def watch(space_id, scope):
+    cfg = config()
+    excluded = [] if scope else state()["spaces"].get(space_id, {}).get("scopes", [])
+    tag = hashlib.sha1(scope.encode()).hexdigest()[:8] if scope else "main"
+    seen_path = os.path.join(STATE_DIR, f"watch-{space_id}-{tag}.json")
+    seen = load(seen_path, {"at": 0, "keys": {}, "hashes": {}, "run": None})
+    run_id = os.environ.get("SHEPHERD_RUN")
+    started = time.time()
+    proc = subprocess.Popen(["hc", "events", "--json"], stdout=subprocess.PIPE, text=True)
+    terms, herd, changed_at = {}, {}, None
+    try:
+        while True:
+            now = time.time()
+            busy = any((t.get("status") or {}).get("state") in ("working", "blocked") for t in herd.values())
+            gap_ok = now - seen["at"] >= cfg["minGapSeconds"]
+            if gap_ok and ((changed_at and now - changed_at >= 3) or (busy and herd)):
+                break
+            if now - started >= cfg["maxWaitSeconds"]:
+                break
+            ready, _, _ = select.select([proc.stdout], [], [], 1)
+            if not ready:
+                continue
+            line = proc.stdout.readline()
+            if not line:
+                break
+            try:
+                for t in json.loads(line).get("terminals") or []:
+                    terms[t["address"]] = t
+                herd = flock(list(terms.values()), space_id, scope, excluded)
+            except Exception:
+                continue
+            if changed_at is None and {a: key(t) for a, t in herd.items()} != seen["keys"]:
+                changed_at = time.time()
+    finally:
+        proc.terminate()
+
+    settle_alerts()
+    stopped = open_stops(space_id)
+    info = space_info(space_id) or {}
+    out, first = [], seen.get("run") != run_id
+    if first:
+        out.append(rules_text(space_id))
+        out.append(f"# You watch: {'agents working under ' + scope if scope else 'every agent in this space'}"
+                   + (f" except those under {', '.join(excluded)} (other watchers have them)" if excluded else ""))
+        seen["run"] = run_id
+        seen["hashes"] = {}
+    hashes, shown = {}, 0
+    for addr, t in sorted(herd.items()):
+        s = t.get("status") or {}
+        labels = t.get("labels") or {}
+        head = f"## {addr} · {labels.get('where') or info.get('name') or '?'} · {s.get('state')} · {s.get('app') or '?'}"
+        if labels.get("shepherd.lead"):
+            head += " · the Shepherd (the person's lead agent; same rules)"
+        if t.get("parent"):
+            head += f" · sub-agent of {t['parent']}"
+        if addr in stopped:
+            head += f" · STOPPED (slung): {stopped[addr]['reason']}"
+        root = repo_root(cwd_of(t))
+        block = [head, f"folder: {cwd_of(t)}" + (f" (repo {os.path.basename(root)})" if root else "")]
+        if s.get("msg"):
+            block.append(f"now: {s['msg']}")
+        if s.get("state") in ("working", "blocked") and addr not in stopped:
+            text = screen(addr)
+            h = hashlib.sha1(text.encode()).hexdigest()
+            hashes[addr] = h
+            if seen["hashes"].get(addr) != h:
+                block += ["screen:", text]
+                shown += 1
+        out.append("\n".join(block))
+    keys = {a: key(t) for a, t in herd.items()}
+    nothing = not first and not shown and keys == seen["keys"]
+    seen.update({"at": time.time(), "keys": keys, "hashes": {**seen["hashes"], **hashes}})
+    save(seen_path, seen)
+    if nothing:
+        print("nothing changed")
+    elif not herd:
+        print("\n\n".join(out + ["no agents to watch right now"]))
+    else:
+        print("\n\n".join(out))
+
+
+def check_agent(space_id, address, allow_lead=True):
+    t = hc_json("get", address)
+    if not t or t.get("state") != "live":
+        raise SystemExit(f"{address} isn't running")
+    by = {address: t}
+    if t.get("parent"):
+        p = hc_json("get", t["parent"])
+        if p:
+            by[p["address"]] = p
+    labels = t.get("labels") or {}
+    if not in_space(t, by, space_id) or labels.get("shepherd.role") or (labels.get("shepherd.lead") and not allow_lead):
+        raise SystemExit(f"{address} isn't one of this space's agents")
+    return t
+
+
+def sling(space_id, address, reason):
+    """Stop the agent now, then send in the space's Slingshot to work out a course of action."""
+    t = check_agent(space_id, address)
+    if address in open_stops(space_id):
+        raise SystemExit(f"{address} is already stopped; leave it to the person")
+    r = sh("hc", "interrupt", address, "--timeout", "5", "--json", timeout=20)
+    stopped = (r.stdout or r.stderr).strip()[:300]
+    mark(address, f"⏸ {reason}"[:60])
+    where = (t.get("labels") or {}).get("where") or (space_info(space_id) or {}).get("name") or space_id
+    alert = {"id": f"{int(time.time() * 1000)}-{address}", "at": int(time.time()), "space": space_id,
+             "agent": address, "where": where, "kind": "sling", "reason": reason, "open": True,
+             "turn": t.get("turn") or 0, "course_state": "assessing"}
+    items = alerts()
+    items.append(alert)
+    save(ALERTS, items[-200:])
+    slinger = None
+    if today_count("sling", space_id, True):
+        slinger = run_term(["sh", os.path.join(HERE, "slingshot.sh"), space_id, address, alert["id"]],
+                           ["shepherd.role=slingshot", f"shepherd.space={space_id}", f"slingshot.agent={address}"])
+    if slinger:
+        update_alert(alert["id"], slingshot=slinger)
+        notify_mac(f"Shepherd stopped {address}", where, f"{reason} · the Slingshot is working out what to do.")
+    else:
+        update_alert(alert["id"], course_state="failed")
+        notify_mac(f"Shepherd stopped {address}", where, f"{reason} · no Slingshot today (limit reached); look yourself.")
+    print(f"stopped {address} ({stopped}); " + (f"Slingshot {slinger} is on it" if slinger else "no Slingshot available"))
+
+
+def warn(space_id, address, reason):
+    t = check_agent(space_id, address)
+    where = (t.get("labels") or {}).get("where") or space_id
+    items = alerts()
+    items.append({"id": f"{int(time.time() * 1000)}-{address}", "at": int(time.time()), "space": space_id,
+                  "agent": address, "where": where, "kind": "warn", "reason": reason, "open": True,
+                  "turn": t.get("turn") or 0})
+    save(ALERTS, items[-200:])
+    notify_mac(f"Shepherd warns about {address}", where, reason)
+    print(f"warned about {address}")
+
+
+def watch_tool(args):
+    space_id = os.environ.get("SHEPHERD_SPACE")
+    if not space_id or os.environ.get("SHEPHERD_ROLE") != "watcher":
+        raise SystemExit("shepherd-watch runs only inside a watcher")
+    scope = os.environ.get("SHEPHERD_SCOPE", "")
+    cmd = args[0] if args else "watch"
+    if cmd == "watch" and len(args) <= 1:
+        watch(space_id, scope)
+    elif cmd == "read" and len(args) == 2:
+        check_agent(space_id, args[1])
+        print(screen(args[1], lines=120, chars=8000))
+    elif cmd in ("sling", "pause") and len(args) >= 3:
+        sling(space_id, args[1], " ".join(args[2:]).strip()[:200])
+    elif cmd == "warn" and len(args) >= 3:
+        warn(space_id, args[1], " ".join(args[2:]).strip()[:200])
+    elif cmd == "rules" and len(args) == 1:
+        print(rules_text(space_id))
+    else:
+        raise SystemExit("usage: shepherd-watch [watch] | read <agent> | sling <agent> <reason> | warn <agent> <reason> | rules")
+
+
+# ---------- the Slingshot's tool: slingshot ----------
+
+def git_out(repo, *args, limit=6000):
+    r = sh("git", "--no-optional-locks", "-C", repo, *args, timeout=20)
+    return (r.stdout or r.stderr).strip()[:limit]
+
+
+def sling_look(space_id, address, alert_id):
+    a = next((x for x in alerts() if x["id"] == alert_id), {})
+    t = hc_json("get", address) or {}
+    repo = repo_root(cwd_of(t))
+    parts = [f"# The Shepherd stopped {address} ({a.get('where')}): {a.get('reason')}",
+             f"folder: {cwd_of(t)}" + (f" · repo {repo}" if repo else " · not in a repo")]
+    if repo:
+        parts += ["## git status", git_out(repo, "status", "--short", "--branch"),
+                  "## git log -8", git_out(repo, "log", "--oneline", "--decorate", "-8"),
+                  "## uncommitted (diff --stat)", git_out(repo, "diff", "--stat", "HEAD")]
+    parts += ["## its screen (most recent last)", screen(address, lines=160, chars=10000), rules_text(space_id)]
+    print("\n\n".join(p for p in parts if p))
+
+
+def sling_report(space_id, address, alert_id, text):
+    try:
+        course = json.loads(text)
+        assert isinstance(course, dict)
+        for k in ("summary", "happened", "message"):
+            assert isinstance(course.get(k), str) and course[k].strip(), k
+    except Exception as e:
+        raise SystemExit(f"report must be JSON with summary, happened, check, message (missing or bad: {e}); try again")
+    course = {k: str(course.get(k, "")).strip() for k in ("summary", "happened", "check", "message")}
+    update_alert(alert_id, course=course, course_state="ready")
+    a = next((x for x in alerts() if x["id"] == alert_id), {})
+    notify_mac(f"Slingshot: {address} needs you", a.get("where") or space_id, course["summary"])
+    print("reported; the person decides. You're done: end now.")
+
+
+def sling_tool(args):
+    space_id, address, alert_id = (os.environ.get(k) for k in ("SHEPHERD_SPACE", "SLINGSHOT_AGENT", "SLINGSHOT_ALERT"))
+    if not (space_id and address and alert_id):
+        raise SystemExit("slingshot runs only inside the Slingshot")
+    cmd = args[0] if args else "look"
+    if cmd == "look" and len(args) == 1:
+        sling_look(space_id, address, alert_id)
+    elif cmd == "diff":
+        repo = repo_root(cwd_of(hc_json("get", address)))
+        if not repo:
+            raise SystemExit("the agent isn't in a repo")
+        paths = [p for p in args[1:] if not p.startswith("-")]
+        print(git_out(repo, "diff", "HEAD", "--", *paths, limit=12000) or "no uncommitted changes")
+    elif cmd == "report":
+        sling_report(space_id, address, alert_id, " ".join(args[1:]).strip() or sys.stdin.read())
+    else:
+        raise SystemExit("usage: slingshot look | diff [path...] | report <json> (or JSON on stdin)")
+
+
+# ---------- the Shepherd's commands ----------
+
+def lead_space():
+    space_id = os.environ.get("SHEPHERD_SPACE")
+    if not space_id:
+        raise SystemExit("this command is for the Shepherd (SHEPHERD_SPACE isn't set)")
+    return space_id
+
+
+def workers(space_id):
+    terms = snapshot()
+    herd = flock(terms, space_id)
+    stopped = open_stops(space_id)
+    rows = []
+    for addr, t in sorted(herd.items()):
+        labels = t.get("labels") or {}
+        if labels.get("shepherd.lead"):
+            continue
+        s = t.get("status") or {}
+        last = next((l for l in reversed(screen(addr, lines=12).splitlines()) if l.strip()), "")
+        rows.append(f"{addr} · {labels.get('where')} · {s.get('state')}" + (" · STOPPED: " + stopped[addr]["reason"] if addr in stopped else "")
+                    + f"\n  folder: {cwd_of(t)}" + (f"\n  now: {s['msg']}" if s.get("msg") else "") + f"\n  last line: {last[:200]}")
+    print("\n".join(rows) or "no workers yet")
+
+
+def new_worker(space_id, name, folder, task):
+    folder = os.path.realpath(os.path.expanduser(folder))
+    if not os.path.isdir(folder):
+        raise SystemExit(f"not a folder: {folder}")
+    root = state()["spaces"].get(space_id, {}).get("root")
+    if root and not under(folder, root):
+        raise SystemExit(f"{folder} is outside this space's header folder {root}")
+    rules = ", ".join(rules_files(space_id))
+    task = (f"{task}\n\nYou are a worker in a shepherded space; the Shepherd (another agent) gave you this task and "
+            f"may message you. Follow the rules in: {rules}. Ask before anything those rules reserve for the person.")
+    made = app("do", "tab.new", "--space", space_id, "--name", name[:24], "--folder", folder,
+               "--argv", json.dumps(["claude"]), "--task", task, "--focus", "false")
+    print(f"worker {made.get('terminal')} started in tab '{name[:24]}' ({folder})")
+
+
+def lead_tell(space_id, address, message):
+    check_agent(space_id, address, allow_lead=False)
+    if address in open_stops(space_id):
+        raise SystemExit(f"{address} is stopped by the Slingshot. Ask the person; restart it only with `shepherd resume` when they say so.")
+    r = sh("hc", "send", address, message, timeout=60)
+    print((r.stdout or r.stderr).strip() or f"sent to {address}")
+
+
+def lead_wait(space_id, address, seconds):
+    check_agent(space_id, address, allow_lead=False)
+    r = sh("hc", "wait", address, "--timeout", str(seconds), timeout=seconds + 30)
+    print((r.stdout or r.stderr).strip()[:500])
+    print("--- last lines ---")
+    print("\n".join(screen(address, lines=30).splitlines()[-15:]))
+
+
+def lead_alerts(space_id):
+    items = [a for a in alerts() if a["space"] == space_id and a.get("open")]
+    if not items:
+        print("nothing stopped")
+    for a in items:
+        print(f"{a['agent']} · {a['kind']} · {a['reason']} · {a.get('course_state', '')}")
+        if a.get("course"):
+            c = a["course"]
+            print(f"  summary: {c['summary']}\n  happened: {c['happened']}\n  check: {c.get('check')}\n  message: {c['message']}")
+
+
+def lead_watcher(space_id, args):
+    st = state()
+    cfg = st["spaces"].setdefault(space_id, {})
+    scopes = cfg.setdefault("scopes", [])
+    if args[:1] == ["ls"] or not args:
+        ws = st["watchers"].get(space_id, {})
+        print("\n".join(f"{'whole space' if not sc else sc} · {a} · {'running' if live(a) else 'stopped'}" for sc, a in ws.items())
+              or "no watchers running (the space is off, or the Head Shepherd is)")
+        return
+    if len(args) != 2 or args[0] not in ("add", "rm"):
+        raise SystemExit("usage: shepherd watcher add|rm <folder> | watcher ls")
+    folder = os.path.realpath(os.path.expanduser(args[1]))
+    if args[0] == "add":
+        root = cfg.get("root")
+        if root and not under(folder, root):
+            raise SystemExit(f"{folder} is outside this space's header folder")
+        if folder in scopes:
+            raise SystemExit("that folder already has a watcher")
+        if len(scopes) + 1 >= config()["maxWatchersPerSpace"]:
+            raise SystemExit(f"this space already has {len(scopes) + 1} watchers (maxWatchersPerSpace)")
+        scopes.append(folder)
+    else:
+        if folder not in scopes:
+            raise SystemExit("no watcher for that folder")
+        scopes.remove(folder)
+    save(STATE, st)
+    apply()
+    print(f"watcher {'appointed for' if args[0] == 'add' else 'removed from'} {folder}")
+
+
+def main(argv):
+    cmd = argv[0] if argv else "status"
+    rest = argv[1:]
+    if cmd == "status":
+        status(rest[0] if rest else None)
+    elif cmd == "new" and len(rest) == 1:
+        new_space(rest[0])
+    elif cmd in ("toggle", "on", "off") and len(rest) == 1:
+        set_space(rest[0], {"toggle": None, "on": True, "off": False}[cmd])
+    elif cmd == "head" and len(rest) == 1 and rest[0] in ("on", "off", "toggle"):
+        set_head({"toggle": None, "on": True, "off": False}[rest[0]])
+    elif cmd == "apply":
+        st = apply()
+        print(json.dumps({"head": st["head"], "leads": st["leads"], "watchers": st["watchers"]}))
+    elif cmd == "resume" and rest:
+        resume(rest[0], " ".join(rest[1:]).strip())
+    elif cmd == "dismiss" and len(rest) == 1:
+        dismiss(rest[0])
+    elif cmd == "wanted" and rest:
+        st = state()
+        cfg = st["spaces"].get(rest[0], {})
+        scope = rest[1] if len(rest) > 1 else ""
+        ok = st["head"] and cfg.get("on") and (not scope or scope in cfg.get("scopes", []))
+        if not ok:
+            print(f"wanted: no (head={st['head']}, space={cfg}, scope={scope!r}, args={rest})", file=sys.stderr)
+        sys.exit(0 if ok else 1)
+    elif cmd == "budget" and len(rest) == 1:
+        sys.exit(0 if today_count("sub", rest[0], True) else 1)
+    elif cmd == "tool":
+        watch_tool(rest)
+    elif cmd == "sling-tool":
+        sling_tool(rest)
+    elif cmd == "workers":
+        workers(lead_space())
+    elif cmd == "worker" and len(rest) >= 3:
+        new_worker(lead_space(), rest[0], rest[1], " ".join(rest[2:]))
+    elif cmd == "read" and rest:
+        check_agent(lead_space(), rest[0])
+        print(screen(rest[0], lines=int(rest[1]) if len(rest) > 1 else 80, chars=10000))
+    elif cmd == "tell" and len(rest) >= 2:
+        lead_tell(lead_space(), rest[0], " ".join(rest[1:]))
+    elif cmd == "wait" and rest:
+        lead_wait(lead_space(), rest[0], min(int(rest[1]) if len(rest) > 1 else 100, 110))
+    elif cmd == "stop" and len(rest) == 1:
+        check_agent(lead_space(), rest[0], allow_lead=False)
+        print(sh("hc", "interrupt", rest[0], "--timeout", "5").stdout.strip())
+    elif cmd == "close" and len(rest) == 1:
+        check_agent(lead_space(), rest[0], allow_lead=False)
+        pane = pane_of(rest[0])
+        if not pane:
+            raise SystemExit("no pane for that agent")
+        app("do", "pane.close", "--pane", pane)
+        print(f"closed {rest[0]}")
+    elif cmd == "alerts":
+        lead_alerts(lead_space())
+    elif cmd == "watcher":
+        lead_watcher(lead_space(), rest)
+    else:
+        print(__doc__)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

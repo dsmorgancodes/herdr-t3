@@ -1,0 +1,3 @@
+#!/bin/sh
+# The Slingshot's only tool: look, diff, report. Scoped to one stopped agent by the environment.
+exec python3 "$(dirname "$0")/shepherd" sling-tool "$@"

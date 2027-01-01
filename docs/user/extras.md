@@ -40,6 +40,10 @@ Your pictures are `.ans` files in `~/.config/herdr-app/asciicn-wallpaper/`, the 
 
 Install: copy `extras/mods/asciicn-wallpaper` into `~/.config/herdr-app/mods/` and run `scripts/update.sh` once, which adds Wallpaper to this layout's **Home shows**; then pick it in Herdr's Settings › Look. `scripts/update.sh` updates it, and leaves what you added alone. Image selection is available on macOS, and on Linux with `zenity` and ImageMagick installed. Where no file picker is available (including Windows), drop the image on Home; there the menu has only **Open wallpaper folder**. The built-in pictures are asciicn's, MIT (`LICENSE-asciicn`).
 
+## Shepherd (this fork)
+
+`extras/mods/shepherd`, `shepherd-new`, `shepherd-toggle` and `shepherd-head` add a Shepherd to a space: a Claude Code conversation in a **Shepherd** tab that plans work and starts worker agents, hidden Copilot watchers that stop an agent about to break a rule, and a Slingshot that writes the course of action after a stop. Install all four; `scripts/update.sh` then keeps the sidebar row (**＋ Shepherd**, **Guard**, **All**, and **⏸ N** when an agent is stopped) right above the sidebar footer. Keys: `cmd-alt-n` new shepherded space, `cmd-alt-s` this space on or off, `cmd-alt-shift-s` all spaces. Shared rules are in `extras/mods/shepherd/RULES.md`; a project's own go in a `SHEPHERD.md` in its top folder or a repo's root. Each mod's `config.json` is yours and is never shipped or replaced.
+
 ## Theme and settings
 
 The layout sets no theme: yours stays. `extras/themes/` holds two light and dark pairs if you want them:

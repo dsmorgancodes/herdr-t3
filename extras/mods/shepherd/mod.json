@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Shepherd",
+  "palette": [
+    { "title": "Shepherd: switch this project on or off", "command": "mod.open", "args": { "name": "shepherd-toggle" }, "words": "guard watch agents" },
+    { "title": "Shepherd: Head Shepherd on or off", "command": "mod.open", "args": { "name": "shepherd-head" }, "words": "guard watch agents all" }
+  ]
+}
