@@ -463,7 +463,14 @@ export async function openInEditor(root, rel, line) {
 // ---------- Neovim inside Herdr ----------
 // One Neovim per checkout, in a tab of the space named "nvim · <repo>", listening on a socket so the next open lands in it.
 
-const NVIM = "/opt/homebrew/bin/nvim";
+// Whichever nvim the person's login shell finds, looked up once.
+let nvimPath = null;
+async function nvim() {
+  if (nvimPath) return nvimPath;
+  const r = await exec("/bin/zsh", ["-lc", "command -v nvim"]).catch(() => null);
+  nvimPath = (r?.code === 0 && r.stdout.trim().split("\n").pop()) || "nvim";
+  return nvimPath;
+}
 const hash = (text) => { let h = 5381; for (const c of text) h = ((h * 33) ^ c.charCodeAt(0)) >>> 0; return h.toString(16); };
 const sockOf = (root) => `${home()}/.local/state/shepherd/nvim-${hash(root)}.sock`;
 
@@ -475,7 +482,7 @@ function nvimTab(space, root) {
 /** Opens `rel` of `root` at `line` in this checkout's Neovim, in a Herdr tab; with no file, the checkout itself. */
 export async function openInNvim(view, root, rel = null, line = 1) {
   if (!root) return;
-  const sock = sockOf(root), file = rel ? `${root}/${rel}` : null, l = Math.max(1, Number(line) || 1);
+  const NVIM = await nvim(), sock = sockOf(root), file = rel ? `${root}/${rel}` : null, l = Math.max(1, Number(line) || 1);
   const tab = nvimTab(view.space, root);
   const alive = tab && (await exec(NVIM, ["--server", sock, "--remote-expr", "1"]).catch(() => null))?.code === 0;
   if (alive) {
