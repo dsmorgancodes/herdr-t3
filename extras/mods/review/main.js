@@ -59,6 +59,20 @@ async function checkouts(space) {
   return out;
 }
 
+// The page a checkout opens on: its branch's Changes against its upstream; with no upstream (a local-only repo, a worker's
+// worktree branch), against the branch the repo's main checkout is on; else its uncommitted changes. The daemon has no
+// review for a branch against itself, and the pane would wait on it.
+async function openingPage(root, branch, base) {
+  const g = (args) => exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args], { cwd: root }).catch(() => null);
+  if (!branch) return "/worktree";
+  if (base) return changesPage(base, branch);
+  const up = await g(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+  if (up?.code === 0) return changesPage(null, branch);
+  const list = await g(["worktree", "list", "--porcelain"]);
+  const main = list?.code === 0 ? (list.stdout.split("\n\n")[0].match(/\nbranch refs\/heads\/(.+)/) || [])[1] : null;
+  return main && main !== branch ? changesPage(main, branch) : "/worktree";
+}
+
 async function stepRepo(s, dir, cx) {
   const list = await checkouts(s.space);
   if (!list.length) return notify({ title: "Review", body: "No git repos in this space's folders.", timeout: 3000 });
@@ -68,7 +82,11 @@ async function stepRepo(s, dir, cx) {
   const head = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "symbolic-ref", "--short", "-q", "HEAD"], { cwd: root }).catch(() => null);
   const branch = head?.code === 0 && head.stdout.trim();
   // Another repo's branches differ: its Changes are against its own default base.
-  reviewRequest(s.space, root, branch ? changesPage(null, branch) : "/worktree");
+  const page = await openingPage(root, branch, null);
+  // Switched here, outside a draw: a request handled in render (follow) would start its read while drawing, which never runs.
+  if (root !== s.root) { releaseScope(s); s.root = root; s.seen.clear(); s.collapsed.clear(); s.flipped.clear(); s.page = null; s.forget(); }
+  s.baseCommits = null; s.base = page; s.analyzeFor = null; s.noRepo = false;
+  s.open(page, cx);
   const name = root.startsWith(home() + "/") ? "~" + root.slice(home().length) : root;
   notify({ title: `Review · ${i + 1} of ${list.length}`, body: `${name}${branch ? "  ·  " + branch : ""}`, timeout: 2500 });
   cx.notify();
@@ -240,7 +258,9 @@ export default class ReviewPanel extends View {
       const head = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "symbolic-ref", "--short", "-q", "HEAD"], { cwd: root }).catch(() => null);
       const branch = head?.code === 0 && head.stdout.trim();
       if (!live()) return;
-      if (!this.page) { this.page = this.base = branch ? changesPage(chosenBase(this), branch) : "/worktree"; this.load(cx); }
+      const first = await openingPage(root, branch, chosenBase(this));
+      if (!live()) return;
+      if (!this.page) { this.page = this.base = first; this.load(cx); }
       cx.notify();
     });
   }
