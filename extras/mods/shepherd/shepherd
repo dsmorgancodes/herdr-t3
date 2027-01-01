@@ -909,6 +909,136 @@ def is_worktree(repo):
     return bool(common) and os.path.dirname(common) != os.path.realpath(repo)
 
 
+# ---------- usage: plans left, the Shepherd's spend, agent activity (the Usage dialog) ----------
+
+USAGE = os.path.join(STATE_DIR, "usage.json")
+USAGE_TTL = 120
+
+
+def _run(argv, timeout=45):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, cwd=STATE_DIR, stdin=subprocess.DEVNULL)
+    except Exception:
+        return None
+
+
+def claude_plan():
+    """`claude -p /usage`: the Max plan's session and weekly limits, no login read by us."""
+    r = _run(["claude", "-p", "/usage"], timeout=60)
+    if not r or r.returncode != 0:
+        return {"name": "Claude", "error": "claude /usage didn't answer"}
+    bars = []
+    for line in r.stdout.splitlines():
+        m = re.match(r"\s*(Current session|Current week \(([^)]+)\)):\s*(\d+)% used(.*?)(?:·\s*resets (.+?))?(?:\s*\((?:[A-Za-z_]+/[A-Za-z_]+)\))?\s*$", line)
+        if m:
+            label = "Session (5h)" if m.group(1) == "Current session" else f"Week · {m.group(2)}"
+            bars.append({"label": label, "used": int(m.group(3)), "resets": (m.group(5) or "").strip()})
+    return {"name": "Claude", "plan": "Max", "bars": bars} if bars else {"name": "Claude", "error": "no limits in /usage"}
+
+
+def copilot_plan():
+    r = _run(["gh", "api", "/copilot_internal/user"], timeout=30)
+    try:
+        d = json.loads(r.stdout)
+    except Exception:
+        return {"name": "Copilot", "error": "gh api didn't answer"}
+    q = (d.get("quota_snapshots") or {}).get("premium_interactions") or {}
+    ent, left = q.get("entitlement") or 0, q.get("remaining") or 0
+    used = round(100 - (q.get("percent_remaining") if q.get("percent_remaining") is not None else 100))
+    plan = (d.get("copilot_plan") or "").replace("_", " ").title()
+    return {"name": "Copilot", "plan": plan, "bars": [{"label": "Premium credits (month)", "used": used,
+            "note": f"{int(left):,} of {int(ent):,} left" if ent else "", "resets": d.get("quota_reset_date") or ""}]}
+
+
+def antigravity_plan():
+    r = _run(["agy", "-p", "/usage", "--output-format", "json"], timeout=45)
+    try:
+        d = json.loads(r.stdout)
+    except Exception:
+        return {"name": "Antigravity", "error": "agy /usage didn't answer"}
+    bars = []
+    for g in ((d.get("command") or {}).get("data") or {}).get("groups") or []:
+        for b in g.get("buckets") or []:
+            frac = b.get("remaining_fraction")
+            if frac is None:
+                continue
+            bars.append({"label": f"{g.get('name')} · {b.get('window', '')}", "used": round(100 - frac * 100), "resets": (b.get("reset_time") or "")[:10]})
+    return {"name": "Antigravity", "plan": "", "bars": bars} if bars else {"name": "Antigravity", "error": "no limits"}
+
+
+def activity(st):
+    """Claude Code requests in the last 24 hours, per space (by the folder each request ran in), per hour."""
+    now = time.time()
+    names = {sp["id"]: sp.get("name") for sp in local_spaces()}
+    spaces = [(sid, names.get(sid) or c.get("name"), [f for f in (c.get("folders") or [c.get("root")]) if f]) for sid, c in st["spaces"].items() if c.get("on")]
+    out = {sid: {"name": name, "hours": [0] * 24, "requests": 0, "tokens": 0} for sid, name, _ in spaces}
+    other = {"name": "Elsewhere", "hours": [0] * 24, "requests": 0, "tokens": 0}
+    base = os.path.expanduser("~/.claude/projects")
+    for d in os.listdir(base) if os.path.isdir(base) else []:
+        for fn in os.listdir(os.path.join(base, d)):
+            path = os.path.join(base, d, fn)
+            if not fn.endswith(".jsonl") or now - os.path.getmtime(path) > 86400:
+                continue
+            try:
+                fh = open(path, errors="replace")
+            except Exception:
+                continue
+            with fh:
+                for line in fh:
+                    if '"type":"assistant"' not in line:
+                        continue
+                    try:
+                        e = json.loads(line)
+                        ts = datetime.datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
+                    except Exception:
+                        continue
+                    age = now - ts
+                    if age < 0 or age >= 86400:
+                        continue
+                    cwd = e.get("cwd") or ""
+                    u = (e.get("message") or {}).get("usage") or {}
+                    tok = sum(u.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens"))
+                    hit = next((sid for sid, _, fs in spaces if any(under(cwd, f) for f in fs)), None)
+                    slot = out[hit] if hit else other
+                    slot["hours"][23 - int(age // 3600)] += 1
+                    slot["requests"] += 1
+                    slot["tokens"] += tok
+    rows = list(out.values()) + ([other] if other["requests"] else [])
+    return rows
+
+
+def agents_now():
+    rows = []
+    for sp in local_spaces():
+        for t in sp.get("tabs", []):
+            for term in t.get("terminals", []):
+                if term.get("app"):
+                    rows.append({"space": sp.get("name"), "tab": t.get("name"), "terminal": term["terminal"],
+                                 "app": term.get("app"), "status": term.get("status") or "idle"})
+    return rows
+
+
+def usage(fresh=False):
+    cached = load(USAGE, None)
+    if cached and not fresh and time.time() - cached.get("at", 0) < USAGE_TTL:
+        cached["agents"] = agents_now()
+        return cached
+    st = state()
+    cfg = config()
+    import concurrent.futures as cf
+    with cf.ThreadPoolExecutor(3) as ex:
+        plans = [f.result() for f in [ex.submit(claude_plan), ex.submit(copilot_plan), ex.submit(antigravity_plan)]]
+    shep, names = [], {sp["id"]: sp.get("name") for sp in local_spaces()}
+    for sid, c in st["spaces"].items():
+        if c.get("on"):
+            shep.append({"name": names.get(sid) or c.get("name"), "runs": today_count("sub", sid, False), "maxRuns": cfg["maxRunsPerDay"],
+                         "slings": today_count("sling", sid, False), "maxSlings": cfg["maxSlingsPerDay"],
+                         "watchers": sum(1 for a in (st["watchers"].get(sid) or {}).values() if live(a))})
+    out = {"at": time.time(), "plans": plans, "shepherd": shep, "head": st["head"], "activity": activity(st), "agents": agents_now()}
+    save(USAGE, out)
+    return out
+
+
 def lead_space():
     space_id = os.environ.get("SHEPHERD_SPACE")
     if not space_id:
@@ -1153,6 +1283,8 @@ def main(argv):
         set_space(rest[0], {"toggle": None, "on": True, "off": False}[cmd])
     elif cmd == "head" and len(rest) == 1 and rest[0] in ("on", "off", "toggle"):
         set_head({"toggle": None, "on": True, "off": False}[rest[0]])
+    elif cmd == "usage":
+        print(json.dumps(usage(fresh="--fresh" in rest)))
     elif cmd == "trees":
         repos = rest or ([r for r in space_repos(lead_space()) if not is_worktree(r)])
         trees_report(repos)

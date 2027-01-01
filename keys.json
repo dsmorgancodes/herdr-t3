@@ -82,7 +82,7 @@
     "cmd-shift-u": {
       "command": "mod.open",
       "args": {
-        "name": "sandglass"
+        "name": "usage"
       }
     }
   },

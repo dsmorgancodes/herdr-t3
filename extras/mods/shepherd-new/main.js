@@ -185,8 +185,8 @@ export default class ShepherdRow extends View {
     const capR = (this.cfg?.maxRunsPerDay ?? 30) * on.length, capS = (this.cfg?.maxSlingsPerDay ?? 20) * on.length;
     const usage = h_flex().id("shepherd-usage").w_full().h(16).px(2).items_center().cursor_pointer().text_size(10.5).text_color(t.muted)
       .hover((s) => s.text_color(t.foreground))
-      .tooltip(`${on.map(([id, c]) => `${c.name}: ${n("sub", id)}/${this.cfg?.maxRunsPerDay ?? 30} watcher runs · ${n("sling", id)}/${this.cfg?.maxSlingsPerDay ?? 20} Slingshot`).join("\n") || "No space is guarded"}\nClick for every plan's usage (Sandglass, ⌘⇧U)`)
-      .on_click(() => run("mod.open", { name: "sandglass" }))
+      .tooltip(`${on.map(([id, c]) => `${c.name}: ${n("sub", id)}/${this.cfg?.maxRunsPerDay ?? 30} watcher runs · ${n("sling", id)}/${this.cfg?.maxSlingsPerDay ?? 20} Slingshot`).join("\n") || "No space is guarded"}\nClick for Usage: plans left, agent activity (⌘⇧U)`)
+      .on_click(() => run("mod.open", { name: "usage" }))
       .child(div().min_w(0).truncate().child(`Copilot today · ${runs}/${capR} watcher · ${slings}/${capS} Slingshot`));
     return v_flex().id("shepherd-block").size_full().px(10).py(2).gap(2).justify_center().bg(t.chrome).child(top).child(bottom).child(usage);
   }
