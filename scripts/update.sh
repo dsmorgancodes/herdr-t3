@@ -159,8 +159,8 @@ jq -e --slurpfile old "$layout_input" --argjson review_extra "$review_extra" --a
   | (if $review_extra then (.. | objects | select(.id? == "panel-body") | .children) |= (. + [{ id: "review", type: "block", content: { mod: "review" } }]) else . end)
   | (if $shepherd then (.. | objects | select(.id? == "sidebar") | .children) |= (
       (map(.id) | index("sidebar-footer")) as $i
-      | if $i == null then . elif any(.[]; .id == "shepherd-new") then map(if .id == "shepherd-new" then .size = { px: 68 } else . end)
-        else .[0:$i] + [{ id: "shepherd-new", type: "block", size: { px: 68 }, content: { mod: "shepherd-new" } }] + .[$i:] end
+      | if $i == null then . elif any(.[]; .id == "shepherd-new") then map(if .id == "shepherd-new" then .size = { px: 86 } else . end)
+        else .[0:$i] + [{ id: "shepherd-new", type: "block", size: { px: 86 }, content: { mod: "shepherd-new" } }] + .[$i:] end
     ) else . end)
   | (if $wallpaper then .options.home.choices += [{ value: "asciicn-wallpaper", label: "Wallpaper" }] else . end)
   | (.. | objects | select((.id | strings) and .type == "stack")) |= (

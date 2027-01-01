@@ -40,7 +40,10 @@ export default class ShepherdRow extends View {
     cx.spawn(async (cx) => {
       await exec("mkdir", ["-p", STATE()]).catch(() => null);
       for (;;) {
-        const [st, al] = await Promise.all([readTextFile(`${STATE()}/state.json`), readTextFile(`${STATE()}/alerts.json`)].map((p) => p.catch(() => null)));
+        const [st, al, ru, cf] = await Promise.all([readTextFile(`${STATE()}/state.json`), readTextFile(`${STATE()}/alerts.json`),
+          readTextFile(`${STATE()}/runs.json`), readTextFile(`${appHome()}/mods/shepherd/config.json`)].map((p) => p.catch(() => null)));
+        try { this.runs = ru ? JSON.parse(ru) : {}; } catch { this.runs = {}; }
+        try { this.cfg = cf ? JSON.parse(cf) : {}; } catch { this.cfg = {}; }
         try { this.state = st ? JSON.parse(st) : null; } catch { this.state = null; }
         try { this.alerts = al ? JSON.parse(al) : []; } catch { this.alerts = []; }
         cx.notify();
@@ -175,6 +178,16 @@ export default class ShepherdRow extends View {
           if (!arming) { this.offUntil = Date.now() + 4000; cx.notify(); cx.timer.after(4100, (cx) => cx.notify()); return; }
           this.offUntil = 0; this.act(cx, ["off-all"]);
         }, arming ? t.blocked : null));
-    return v_flex().id("shepherd-block").size_full().px(10).py(2).gap(2).justify_center().bg(t.chrome).child(top).child(bottom);
+    // The Shepherd's own Copilot use today: watcher runs and Slingshot reports, against their daily caps per space.
+    const d = new Date(), today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`, on = Object.entries(this.state?.spaces ?? {}).filter(([, c]) => c.on);
+    const n = (kind, id) => { const r = this.runs?.[`${kind}:${id}`]; return r?.day === today ? r.n : 0; };
+    const runs = on.reduce((a, [id]) => a + n("sub", id), 0), slings = on.reduce((a, [id]) => a + n("sling", id), 0);
+    const capR = (this.cfg?.maxRunsPerDay ?? 30) * on.length, capS = (this.cfg?.maxSlingsPerDay ?? 20) * on.length;
+    const usage = h_flex().id("shepherd-usage").w_full().h(16).px(2).items_center().cursor_pointer().text_size(10.5).text_color(t.muted)
+      .hover((s) => s.text_color(t.foreground))
+      .tooltip(`${on.map(([id, c]) => `${c.name}: ${n("sub", id)}/${this.cfg?.maxRunsPerDay ?? 30} watcher runs · ${n("sling", id)}/${this.cfg?.maxSlingsPerDay ?? 20} Slingshot`).join("\n") || "No space is guarded"}\nClick for every plan's usage (Sandglass, ⌘⇧U)`)
+      .on_click(() => run("mod.open", { name: "sandglass" }))
+      .child(div().min_w(0).truncate().child(`Copilot today · ${runs}/${capR} watcher · ${slings}/${capS} Slingshot`));
+    return v_flex().id("shepherd-block").size_full().px(10).py(2).gap(2).justify_center().bg(t.chrome).child(top).child(bottom).child(usage);
   }
 }

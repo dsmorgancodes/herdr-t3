@@ -78,7 +78,13 @@
     "cmd-alt-c": "review.commit",
     "cmd-alt-u": "review.push",
     "cmd-alt-m": "review.agent",
-    "cmd-alt-o": "review.open"
+    "cmd-alt-o": "review.open",
+    "cmd-shift-u": {
+      "command": "mod.open",
+      "args": {
+        "name": "sandglass"
+      }
+    }
   },
   "mod:t3-picker": {
     "cmd-w": "overlay.close",
