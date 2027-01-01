@@ -85,12 +85,7 @@
         "name": "usage"
       }
     },
-    "cmd-alt-t": {
-      "command": "mod.open",
-      "args": {
-        "name": "shepherd-tutor"
-      }
-    }
+    "cmd-alt-t": "shepherd-new.tutor"
   },
   "mod:t3-picker": {
     "cmd-w": "overlay.close",

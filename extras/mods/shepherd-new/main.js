@@ -4,7 +4,7 @@
 // Opened as a dialog (⌘⌥N, the palette, the ＋ button) it asks for the space's name and its folders.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { exec, props, closeOverlay, openOverlay, notify, appHome, pickFolder, theme, checking, home, focused, readTextFile, watchFolder, run } from "herdr";
+import { exec, props, closeOverlay, openOverlay, notify, appHome, pickFolder, theme, checking, home, focused, readTextFile, watchFolder, run, spaces, panes, nextCommand } from "herdr";
 
 const STATE = () => `${home()}/.local/state/shepherd`;
 const CLI = () => `${appHome()}/mods/shepherd/shepherd`;
@@ -22,6 +22,29 @@ async function describe(folder) {
   return n ? `${n} repo${n === 1 ? "" : "s"}` : "no git repos";
 }
 
+// The Tutor's terminal runs out of sight (shepherd tutor); showing it gives it a pane right of the one you're in,
+// and hiding it parks it, so it keeps its conversation. In another tab it moves there.
+async function toggleTutor() {
+  const sp = spaces().find((s) => s.active), space = sp?.id, here = sp?.tabs.find((t) => t.active)?.id;
+  if (!space) return;
+  const r = await exec(CLI(), ["tutor", "--space", space], { timeout: 60000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+  if (r.code !== 0) return notify({ title: "The Tutor couldn't start", body: (r.stderr || r.stdout || "").trim().slice(0, 200), level: "error" });
+  const { terminal } = JSON.parse(r.stdout);
+  // Inside Herdr the spaces list has no terminals: panes() says which pane shows which terminal.
+  const shown = panes().find((p) => p.terminal === terminal) ?? null;
+  // The pane it goes beside, and the one that gets the keyboard back: your pane in this tab, not the Tutor's.
+  const yours = panes().find((p) => p.tab === here && p.terminal && p.terminal !== terminal && p.terminal === focused()?.terminal)
+    ?? panes().find((p) => p.tab === here && p.terminal && p.terminal !== terminal);
+  if (shown) {
+    run("terminal.park", { terminal });
+    if (yours) run("pane.focus", { pane: yours.pane });
+    if (shown.tab === here) return;
+  }
+  if (yours) run("pane.focus", { pane: yours.pane });
+  const made = run("terminal.keep", { terminal, place: "right" });
+  if (made?.pane) run("pane.rename", { pane: made.pane, name: "Tutor" });
+}
+
 export default class ShepherdRow extends View {
   init(_props, cx) {
     this.busy = false;
@@ -37,6 +60,8 @@ export default class ShepherdRow extends View {
       cx.spawn(async (cx) => this.add(cx));  // the picker opens at once for the first folder
       return;
     }
+    // shepherd-new.tutor (⌘⌥T, the palette): this space's Tutor as a side panel right of your pane, or away again.
+    cx.spawn(async () => { for (;;) { const c = await nextCommand(); if (c === "tutor") await toggleTutor(); } });
     cx.spawn(async (cx) => {
       await exec("mkdir", ["-p", STATE()]).catch(() => null);
       for (;;) {
