@@ -21,6 +21,12 @@ point of contact for this space.
   tell the person it's done. Close finished workers with `shepherd close`.
 - Report back briefly: what was done, where, what's left, and anything the person must decide.
 
+## Staging first, always
+Every repo has two trees: `staging` and `main` (a repo can name them otherwise with `git config herdr.staging` /
+`herdr.main`; `git config --get herdr.staging` says). Work reaches staging first: merge a worker's branch into
+staging only after a full check (the whole diff, tests, build, lint), then push staging. Main only ever takes
+staging, and only the person promotes it (Review's "staging → main"). Never push or merge anything into main.
+
 ## Your commands (allowed without asking)
 - `shepherd folders`: the folders this space is made of, and the repos in them.
 - `shepherd workers`: every worker: status, folder, what it's doing, whether it's stopped.

@@ -2,14 +2,65 @@
   "place": "none",
   "title": "Review",
   "palette": [
-    { "title": "Review: pick a repo or worktree", "command": "review.repos", "words": "git repo worktree switch" },
-    { "title": "Review: next repo", "command": "review.repo", "words": "git repo worktree cycle" },
-    { "title": "Review: commit", "command": "review.commit", "words": "git commit message" },
-    { "title": "Review: push", "command": "review.push", "words": "git push upload" },
-    { "title": "Review: pull", "command": "review.pull", "words": "git pull update" },
-    { "title": "Review: fetch", "command": "review.fetch", "words": "git fetch remote" },
-    { "title": "Review: stash changes", "command": "review.stash", "words": "git stash" },
-    { "title": "Review: agent menu", "command": "review.agent", "words": "shepherd agent merge review tests" },
-    { "title": "Review: merge into main after a full check (Shepherd)", "command": "review.merge", "words": "shepherd agent merge main check tests" }
+    {
+      "title": "Review: pick a repo or worktree",
+      "command": "review.repos",
+      "words": "git repo worktree switch"
+    },
+    {
+      "title": "Review: next repo",
+      "command": "review.repo",
+      "words": "git repo worktree cycle"
+    },
+    {
+      "title": "Review: commit",
+      "command": "review.commit",
+      "words": "git commit message"
+    },
+    {
+      "title": "Review: push",
+      "command": "review.push",
+      "words": "git push upload"
+    },
+    {
+      "title": "Review: pull",
+      "command": "review.pull",
+      "words": "git pull update"
+    },
+    {
+      "title": "Review: fetch",
+      "command": "review.fetch",
+      "words": "git fetch remote"
+    },
+    {
+      "title": "Review: stash changes",
+      "command": "review.stash",
+      "words": "git stash"
+    },
+    {
+      "title": "Review: agent menu",
+      "command": "review.agent",
+      "words": "shepherd agent merge review tests"
+    },
+    {
+      "title": "Review: send this branch to staging",
+      "command": "review.staging",
+      "words": "git staging push flow"
+    },
+    {
+      "title": "Review: promote staging to main",
+      "command": "review.promote",
+      "words": "git main production promote release flow"
+    },
+    {
+      "title": "Review: merge into staging after a full check (Shepherd)",
+      "command": "review.merge",
+      "words": "shepherd agent merge staging check tests"
+    },
+    {
+      "title": "Review: open this file in the editor",
+      "command": "review.open",
+      "words": "edit code editor vscode zed open file line"
+    }
   ]
 }

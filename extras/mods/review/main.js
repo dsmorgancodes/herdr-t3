@@ -27,7 +27,7 @@ import { reviewKey } from "./keys.js";
 import { wrapLines } from "./store.js";
 import { initMenu, closeMenu, menuView, closeMenus } from "./menus.js";
 import { installedTargets } from "./open-in.js";
-import { openingPage, stepRepo, refreshGit, commit, push, pull, fetchAll, stash, agentDo, openRepos, gitBar, gitMenus } from "./gitbar.js";
+import { openingPage, stepRepo, refreshGit, commit, push, pull, fetchAll, stash, agentDo, openRepos, gitBar, gitMenus, toStaging, toMain, openCurrent } from "./gitbar.js";
 
 // A request this young when its space's review starts is the click that opened the panel; an older one was already shown.
 const FRESH = 10000;
@@ -84,13 +84,16 @@ export default class ReviewPanel extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const [name, page] = (await nextCommand()).split(":"), s = this.shown();
-        const GIT = ["repo", "repos", "commit", "push", "pull", "fetch", "stash", "agent", "merge"];
+        const GIT = ["repo", "repos", "commit", "push", "pull", "fetch", "stash", "agent", "merge", "staging", "promote", "open"];
         if (GIT.includes(name)) {
           if (!s?.root) { notify({ title: "Review", body: "Open Review on a repo first (⌘⇧G).", timeout: 3000 }); continue; }
           if (name === "repo") await stepRepo(s, page === "prev" ? -1 : 1, cx);
           else if (name === "repos" || name === "agent") s.togglePopup(name === "repos" ? "repos" : "agent", cx, true);
           else if (name === "commit") { if (this.commitInput.value().trim()) commit(s, cx); else this.commitInput.focus(); }
-          else if (name === "merge") await agentDo(s, "merge", cx);
+          else if (name === "merge") await agentDo(s, "staging", cx);
+          else if (name === "staging") toStaging(s, cx);
+          else if (name === "promote") toMain(s, cx);
+          else if (name === "open") openCurrent(s);
           else ({ push, pull, fetch: fetchAll, stash })[name](s, cx);
           cx.notify();
           continue;

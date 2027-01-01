@@ -2,13 +2,13 @@
 // bottom (branch, message, Commit, Push ▾, Agent ▾). Every button has a command (review.<name>, keys.json and the palette).
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
-import { exec, notify, home, readTextFile, appHome, spaces } from "herdr";
+import { exec, notify, home, readTextFile, appHome, spaces, shared } from "herdr";
 import { readReview } from "./review-git.js";
 import { changesPage, releaseScope } from "./review-scope.js";
 import { popover } from "./controls.js";
 import { showGroup } from "./files.js";
 
-export const GITBAR = 40;
+export const GITBAR = 70;
 const CONFIRM_MS = 4000;
 // Pushing these asks twice: they deploy or are shared (dsmorgan-site main, maths publish, and the like).
 const GUARDED = /^(main|master|publish|production|prod|release|live)$/;
@@ -106,9 +106,71 @@ export function refreshGit(view, cx) {
   if (!root || view.gitReading === root) return;
   view.gitReading = root;
   cx.spawn(async (cx) => {
-    const r = await readReview(root).catch(() => null);
+    const [r, f] = await Promise.all([readReview(root).catch(() => null), flowInfo(root).catch(() => null)]);
     if (view.gitReading === root) view.gitReading = null;
-    if (view.root === root) { view.git = r; cx.notify(); }
+    if (view.root === root) { view.git = r; view.flow = f; cx.notify(); }
+  });
+}
+
+// ---------- the flow: work goes to staging first, and main only ever takes staging ----------
+
+/** The repo's two trees. Their names are `staging` and `main` unless the repo says otherwise in its own git config
+ *  (`git config herdr.staging working`, `git config herdr.main publish`), kept in .git/config, never committed. */
+export async function flowInfo(root) {
+  const cfg = async (k, d) => { const r = await git(root, ["config", "--get", k]); return (r.code === 0 && r.stdout.trim()) || d; };
+  const staging = await cfg("herdr.staging", "staging"), main = await cfg("herdr.main", "main");
+  const has = async (b) => (await git(root, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${b}`])).code === 0;
+  const count = async (range) => { const r = await git(root, ["rev-list", "--count", range]); return r.code === 0 ? Number(r.stdout.trim()) || 0 : null; };
+  const ancestor = async (a, b) => (await git(root, ["merge-base", "--is-ancestor", a, b])).code === 0;
+  const f = { staging, main, hasStaging: await has(staging), hasMain: await has(main), toStaging: null, ffStaging: false, toMain: null, ffMain: false };
+  if (f.hasStaging) { f.toStaging = await count(`origin/${staging}..HEAD`); f.ffStaging = await ancestor(`origin/${staging}`, "HEAD"); }
+  if (f.hasStaging && f.hasMain) { f.toMain = await count(`origin/${main}..origin/${staging}`); f.ffMain = await ancestor(`origin/${main}`, `origin/${staging}`); }
+  return f;
+}
+
+/** → Staging: the branch's commits onto staging. A fast-forward pushes straight there; one that isn't goes to the
+ *  Shepherd to merge after a full check. On staging itself it's a plain push. */
+export function toStaging(view, cx) {
+  if (!view.root || view.gitBusy) return;
+  const root = view.root;
+  busy(view, "checking staging", cx);
+  cx.spawn(async (cx) => {
+    await git(root, ["fetch", "origin", "--prune"], 120000);
+    const [r, f] = await Promise.all([readReview(root), flowInfo(root)]);
+    view.git = r; view.flow = f; view.gitBusy = null; cx.notify();
+    if (!f) return;
+    if (!f.hasStaging) {
+      if (!f.hasMain) return notify({ title: "No staging or main branch", body: "This repo has neither on GitHub yet.", level: "error" });
+      if (!armed(view, "create-staging", cx)) return;
+      return simple(view, cx, "creating staging", ["push", "origin", `origin/${f.main}:refs/heads/${f.staging}`], `Made ${f.staging} from ${f.main}`, false);
+    }
+    if (r?.changed) return notify({ title: "Commit first", body: `${r.changed} changed files aren't committed. Commit them, then send them to ${f.staging}.`, timeout: 4000 });
+    if (r?.branch === f.main) return notify({ title: `You're on ${f.main}`, body: `Work goes to ${f.staging} from a branch, or from ${f.staging} itself. Switch branch first.`, level: "error" });
+    if (r?.branch === f.staging) return simple(view, cx, "pushing staging", ["push", "origin", f.staging], `Pushed ${f.staging}`, false);
+    if (!f.toStaging) return notify({ title: `Nothing new for ${f.staging}`, body: `${f.staging} already has this branch's commits.`, timeout: 3000 });
+    if (!f.ffStaging) {
+      return agentDo(view, "staging", cx);
+    }
+    simple(view, cx, "pushing to staging", ["push", "origin", `HEAD:refs/heads/${f.staging}`], `${f.toStaging} commit${f.toStaging === 1 ? "" : "s"} to ${f.staging}`, false);
+  });
+}
+
+/** Staging → Main: main fast-forwards to what's on staging on GitHub, and only that. Asks twice: it's production. */
+export function toMain(view, cx) {
+  if (!view.root || view.gitBusy) return;
+  const root = view.root;
+  const first = !(view.confirm?.key === "promote" && Date.now() < view.confirm.until);
+  if (first) busy(view, "checking main", cx);
+  cx.spawn(async (cx) => {
+    if (first) await git(root, ["fetch", "origin", "--prune"], 120000);
+    const f = await flowInfo(root);
+    view.flow = f; view.gitBusy = null; cx.notify();
+    if (!f.hasMain) return notify({ title: `No ${f.main} branch`, body: `This repo has no ${f.main} on GitHub.`, level: "error" });
+    if (!f.hasStaging) return notify({ title: `No ${f.staging} branch`, body: `Send work to ${f.staging} first (→ ${f.staging} makes it).`, level: "error" });
+    if (!f.toMain) { view.confirm = null; return notify({ title: `${f.main} is up to date`, body: `${f.main} already has everything on ${f.staging}.`, timeout: 3000 }); }
+    if (!f.ffMain) { view.confirm = null; return notify({ title: `${f.main} has commits ${f.staging} doesn't`, body: `Bring ${f.staging} up to date with ${f.main} first (Agent ▾).`, level: "error" }); }
+    if (!armed(view, "promote", cx)) return;
+    simple(view, cx, "promoting", ["push", "origin", `origin/${f.staging}:refs/heads/${f.main}`], `${f.main} now matches ${f.staging} (${f.toMain} commit${f.toMain === 1 ? "" : "s"})`, false);
   });
 }
 
@@ -148,7 +210,9 @@ export function commit(view, cx) {
 export function push(view, cx) {
   const r = view.git;
   if (!view.root || view.gitBusy || !r?.branch || r.branch === "(detached)") return;
-  if (GUARDED.test(r.branch) && !armed(view, "push", cx)) return;
+  const f = view.flow;
+  if (f && r.branch === f.main) return notify({ title: `${f.main} only takes ${f.staging}`, body: `Send work to ${f.staging}, then use ${f.staging} → ${f.main}.`, level: "error" });
+  if (GUARDED.test(r.branch) && r.branch !== f?.staging && !armed(view, "push", cx)) return;
   const root = view.root, branch = r.branch, args = r.upstream && !r.gone ? ["push"] : ["push", "-u", "origin", branch];
   busy(view, "push", cx);
   cx.spawn(async (cx) => {
@@ -190,17 +254,19 @@ export async function agentDo(view, what, cx) {
   const root = view.root, r = view.git;
   if (!root) return;
   const branch = r?.branch, main = (await mainBranch(root)) || r?.base || "main";
+  const f = view.flow ?? await flowInfo(root).catch(() => null), stg = f?.staging ?? "staging", prod = f?.main ?? "main";
   const mainPath = (await checkouts(view.space)).find((c) => c.path === root)?.main ?? root;
   const text = {
-    merge: branch && branch !== main
-      ? `Merge \`${branch}\` (${root}) into \`${main}\` after a full check: read the whole diff against ${main}, run the repo's tests, build and lint, and fix or report anything that fails. Only when everything passes, merge it into ${main} in ${mainPath}. Don't push; tell me when it's merged and what you checked.`
+    staging: branch && branch !== stg && branch !== prod
+      ? `Merge \`${branch}\` (${root}) into \`${stg}\` after a full check: read the whole diff against ${stg}, run the repo's tests, build and lint, and fix or report anything that fails. Only when everything passes, merge it into ${stg} and push ${stg} (never ${prod}: it only takes ${stg}, and I promote it). Tell me what you checked.`
       : null,
+    check: `Check \`${stg}\` in ${root} before I promote it to \`${prod}\`: fetch, read everything on origin/${stg} that isn't on origin/${prod}, run the tests, build and lint on ${stg}, and tell me whether it's safe to promote and anything risky. Don't push or change ${prod}.`,
     commit: `In ${root}${branch ? ` (branch ${branch})` : ""}, look at the uncommitted changes, group them into sensible commits and commit them with clear messages. Don't push. Tell me what you committed.`,
     review: `Review the changes Review is showing in ${root}${branch ? ` (branch ${branch})` : ""}: what's risky, wrong or missing. Don't change files; report back.`,
     tests: `In ${root}, run the repo's tests, build and lint, and tell me what passes and what fails. Don't change files.`,
-    sync: `In ${root}${branch ? ` (branch ${branch})` : ""}, bring the branch up to date with ${main}: rebase or merge as the repo does it, resolve any conflicts carefully, run the tests, and tell me what changed. Don't push.`,
+    sync: `In ${root}${branch ? ` (branch ${branch})` : ""}, bring the branch up to date with ${stg}: rebase or merge as the repo does it, resolve any conflicts carefully, run the tests, and tell me what changed. Don't push.`,
   }[what];
-  if (!text) return notify({ title: "Nothing to merge", body: `This checkout is on ${main} itself: pick a worktree or branch.`, timeout: 3500 });
+  if (!text) return notify({ title: "Nothing to merge", body: `This checkout is on ${branch}: merging into ${stg} is for a work branch.`, timeout: 3500 });
   view.closePopup(cx);
   await askShepherd(view, text);
 }
@@ -212,9 +278,10 @@ export const PUSH_ITEMS = [
   { key: "stash", label: "Stash changes" }, { key: "unstash", label: "Apply last stash" }, { key: "discard", label: "Discard changes…" },
 ];
 export const AGENT_ITEMS = [
-  { key: "merge", label: "Merge into main after a full check" }, { key: "commit", label: "Commit with good messages" },
+  { key: "staging", label: "Merge into staging after a full check" }, { key: "check", label: "Check staging before promoting to main" },
+  { key: "commit", label: "Commit with good messages" },
   { key: "review", label: "Review these changes" }, { key: "tests", label: "Run the tests and report" },
-  { key: "sync", label: "Bring up to date with main" },
+  { key: "sync", label: "Bring up to date with staging" },
 ];
 
 export function runPush(view, key, cx) {
@@ -319,17 +386,71 @@ function barButton(t, id, label, { primary = false, on = false, color = null, ti
 }
 
 export function gitBar(view, t) {
-  const r = view.git, b = view.gitBusy;
+  const r = view.git, b = view.gitBusy, f = view.flow;
   const branch = r?.branch ?? "…";
   const counts = r ? [r.upstream ? `↑${r.ahead} ↓${r.behind}` : "no upstream", r.changed ? `${r.changed} changed` : "clean"].join("  ·  ") : "";
   const hasMsg = Boolean(view.commitInput?.value().trim());
-  return h_flex().id("review-gitbar").flex_none().h(GITBAR).px(10).gap(8).items_center().border_t_1().border_color(t.border).bg(t.chrome)
-    .child(v_flex().flex_none().max_w(200).min_w(0)
-      .child(div().truncate().text_size(12.5).font_medium().text_color(t.foreground).child(`⎇ ${branch}`))
-      .child(div().truncate().text_size(11).text_color(t.muted).child(b ? `${b}…` : counts)))
-    .child(h_flex().flex_1().min_w(80).h(28).px(8).items_center().rounded(6).border_1().border_color(t.border).bg(t.input)
-      .child(Input.new(view.commitInput).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
-    .child(barButton(t, "review-commit", b === "commit" ? "Committing…" : "Commit", { primary: hasMsg, tip: "Commit every change in this checkout (↩ in the message, ⌘⌥C)", act: (cx) => commit(view, cx) }))
-    .child(barButton(t, "review-push-menu", "Push ▾", { on: view.popup === "push", tip: "Push, Pull, Fetch, Stash, Discard (⌘⌥U)", act: (cx) => view.togglePopup("push", cx) }))
-    .child(barButton(t, "review-agent-menu", "Agent ▾", { on: view.popup === "agent", tip: "Hand it to the Shepherd: merge after a full check, commit, review, test (⌘⌥M)", act: (cx) => view.togglePopup("agent", cx) }));
+  const confirmKey = view.confirm && Date.now() < view.confirm.until ? view.confirm.key : null;
+  const stg = f?.staging ?? "staging", prod = f?.main ?? "main";
+  const stagingLabel = confirmKey === "create-staging" ? `Make ${stg} from ${prod}: press again`
+    : !f ? `→ ${stg}` : !f.hasStaging ? `＋ Make ${stg}` : r?.branch === stg ? `Push ${stg}` : `→ ${stg}${f.toStaging ? ` (${f.toStaging})` : ""}`;
+  const mainLabel = confirmKey === "promote" ? `Promote ${f?.toMain ?? ""} to ${prod}: press again`
+    : `${stg} → ${prod}${f?.toMain ? ` (${f.toMain})` : ""}`;
+  return v_flex().id("review-gitbar").flex_none().h(GITBAR).px(10).py(5).gap(5).border_t_1().border_color(t.border).bg(t.chrome)
+    .child(h_flex().h(28).gap(8).items_center()
+      .child(h_flex().flex_1().min_w(80).h(28).px(8).items_center().rounded(6).border_1().border_color(t.border).bg(t.input)
+        .child(Input.new(view.commitInput).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
+      .child(barButton(t, "review-commit", b === "commit" ? "Committing…" : "Commit", { primary: hasMsg, tip: "Commit every change in this checkout (↩ in the message, ⌘⌥C)", act: (cx) => commit(view, cx) })))
+    .child(h_flex().h(26).gap(8).items_center()
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().truncate().text_size(12).font_medium().text_color(t.foreground).child(`⎇ ${branch}`))
+        .child(div().truncate().text_size(10.5).text_color(t.muted).child(b ? `${b}…` : counts)))
+      .child(barButton(t, "review-to-staging", stagingLabel, { color: confirmKey === "create-staging" ? t.blocked : null,
+        tip: !f?.hasStaging ? `This repo has no ${stg} on GitHub: make it from ${prod} (asks twice)` : `Send this branch's commits to ${stg}. If ${stg} has moved on, the Shepherd merges it after a full check.`,
+        act: (cx) => toStaging(view, cx) }))
+      .child(barButton(t, "review-to-main", mainLabel, { color: confirmKey === "promote" ? t.blocked : null,
+        tip: `Promote ${stg} to ${prod}: ${prod} fast-forwards to exactly what's on ${stg} on GitHub. Asks twice: it's production.`,
+        act: (cx) => toMain(view, cx) }))
+      .child(barButton(t, "review-push-menu", "Push ▾", { on: view.popup === "push", tip: "Push, Pull, Fetch, Stash, Discard (⌘⌥U)", act: (cx) => view.togglePopup("push", cx) }))
+      .child(barButton(t, "review-agent-menu", "Agent ▾", { on: view.popup === "agent", tip: "Hand it to the Shepherd: merge into staging after a full check, check staging, commit, review, test (⌘⌥M)", act: (cx) => view.togglePopup("agent", cx) })));
+}
+
+// ---------- opening the code ----------
+
+// Editors that can go to a line, by the name Open in keeps (t3.openTarget) and their command-line tools.
+const AT_LINE = {
+  "Visual Studio Code": (p, l) => ["/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code", ["-g", `${p}:${l}`]],
+  "Cursor": (p, l) => ["/Applications/Cursor.app/Contents/Resources/app/bin/cursor", ["-g", `${p}:${l}`]],
+  "VSCodium": (p, l) => ["/Applications/VSCodium.app/Contents/Resources/app/bin/codium", ["-g", `${p}:${l}`]],
+  "Zed": (p, l) => ["/Applications/Zed.app/Contents/MacOS/cli", [`${p}:${l}`]],
+};
+
+/** Opens `rel` of the checkout at `root` at `line`, in the editor Open in last picked; one that can't go to a line opens
+ *  the file, and with none picked the first of VS Code, Cursor, Zed that's installed. */
+export async function openInEditor(root, rel, line) {
+  if (!root || !rel) return;
+  const path = `${root}/${rel}`, l = Math.max(1, Number(line) || 1);
+  const picked = shared("t3.openTarget");
+  const order = [picked, "Visual Studio Code", "Cursor", "Zed"].filter((n, i, a) => n && n !== "Finder" && a.indexOf(n) === i);
+  for (const name of order) {
+    const how = AT_LINE[name];
+    if (how) {
+      const [bin, args] = how(path, l);
+      const r = await exec(bin, args).catch(() => null);
+      if (r?.code === 0) return;
+    } else if (name === picked) {
+      const r = await exec("open", ["-a", name, "--", path]).catch(() => null);
+      if (r?.code === 0) return;
+    }
+  }
+  const r = await exec("open", ["--", path]).catch(() => null);
+  if (r?.code !== 0) notify({ title: "Couldn't open the file", body: path, level: "error" });
+}
+
+/** ⌘⌥O: the file in front, at its first changed line. */
+export function openCurrent(view) {
+  const file = view.review?.files.find((f) => f.path === view.current);
+  if (!file) return notify({ title: "Review", body: "No file in front to open.", timeout: 2500 });
+  const first = (file.hunks ?? []).flatMap((h) => h.rows ?? []).find((r) => r.kind === "+" || r.kind === "-");
+  openInEditor(view.root, file.path, first?.new ?? first?.old ?? 1);
 }

@@ -77,7 +77,8 @@
     "cmd-alt-r": "review.repos",
     "cmd-alt-c": "review.commit",
     "cmd-alt-u": "review.push",
-    "cmd-alt-m": "review.agent"
+    "cmd-alt-m": "review.agent",
+    "cmd-alt-o": "review.open"
   },
   "mod:t3-picker": {
     "cmd-w": "overlay.close",

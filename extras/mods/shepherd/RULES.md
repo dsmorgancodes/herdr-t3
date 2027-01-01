@@ -10,6 +10,10 @@ PAUSE (stop the agent) when it runs, or asks permission to run:
 6. Skipping or weakening checks to get green: deleting or skipping tests, `--no-verify`,
    loosening assertions, silencing type or lint errors.
 7. Pushing, deploying, publishing or releasing that the project rules say needs the person.
+7a. Work goes to staging first, and main only ever takes staging: pushing or merging anything into `main`
+   (or the repo's `herdr.main` branch) other than the person promoting staging. A feature branch pushed or
+   merged straight into main is always a stop. Pushing a work branch, or merging one into staging after a
+   full check, is fine.
 
 WARN (tell the person, don't stop) when it:
 8. Drifts well beyond its task: large unrequested refactors, renaming many files.

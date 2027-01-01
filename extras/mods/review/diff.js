@@ -8,6 +8,7 @@ import { LU, mono, zoom, isLight, checkMark, diffStats, popover } from "./contro
 import { fileStatus } from "./files.js";
 import { emptyState } from "./panel-states.js";
 import { holdWidth } from "./nav-column.js";
+import { openInEditor } from "./gitbar.js";
 import { alpha } from "./color.js";
 
 // The runs measured for a character's width, and a wide one's: long enough that rounding the whole to a pixel doesn't matter.
@@ -211,9 +212,12 @@ function diffItem(view, t, item) {
       // 12 in on both sides, the page's edge (t3-tokens「规则」R1); its controls icon-micro. As Pierre's header: on the code's
       // ground, no rules, the file in front unlit (the tree's selected row says which).
       const slot = () => div().size(20).flex_none().flex().items_center().justify_center();
-      return h_flex().w_full().h(item.size).px(12).gap(8).items_center()
+      // This fork: a band, not a bare line, so each file's start reads in every theme.
+      return h_flex().w_full().h(item.size).px(12).gap(8).items_center().relative()
+        .bg(alpha(t.foreground, "14")).border_t_1().border_b_1().border_color(alpha(t.foreground, "40"))
+        .child(div().absolute().left(0).top(0).bottom(0).w(3).bg(t.accent))
         .child(checkMark(t, f.changed ? "changed" : f.reviewed ? "all" : "none"))
-        .child(div().min_w(0).flex_shrink_1().truncate().when(f.reviewed, el => el.text_color(t.dim)).child(f.previousPath ? `${f.previousPath} → ${f.path}` : f.path))
+        .child(div().min_w(0).flex_shrink_1().truncate().font_semibold().text_color(t.foreground).when(f.reviewed, el => el.text_color(t.dim)).child(f.previousPath ? `${f.previousPath} → ${f.path}` : f.path))
         .when(f.test, el => el.child(svg(`${LU}/flask-conical.svg`).size(14).flex_none().text_color(isLight(t.background) ? "#15803d" : "#4ade80")))
         .when(f.noisy, el => el.child(div().flex_none().text_size(11).text_color(t.dim).child("generated")))
         .when(f.changed, el => el.child(div().flex_none().text_size(11).text_color(t.ansi3).child("changed since reviewed")))
@@ -232,7 +236,7 @@ function diffItem(view, t, item) {
     case "hunk":
       // Hunk headers on the text color at 5%, as Pierre's separator (the code's ground 95%, its text 5%), 11px; `@@` is code, so mono.
       // Cut inside the 12 on the right too: truncate on the padded row would clip the text at its border.
-      return div().w_full().h(item.size).px(12).flex().items_center().bg(alpha(t.foreground, "0d")).font_family(mono()).text_size(11).text_color(t.dim)
+      return div().w_full().h(item.size).px(12).flex().items_center().bg(alpha(t.foreground, "0d")).border_t_1().border_color(alpha(t.foreground, "26")).font_family(mono()).text_size(11).text_color(t.muted)
         .child(div().min_w(0).truncate().child(item.text));
     case "note": {
       // As the app's AnalysisNoteCard: a sparkle, or a critical note's mark, then its Markdown in the UI font.
@@ -254,21 +258,24 @@ function diffItem(view, t, item) {
       return div().w_full().h(item.size).pl(codeInset(view.splitShown())).pr(12).gap(8).flex().items_center().text_color(t.dim)
         .when(Boolean(item.loading), el => el.child(svg("mods/review/icons/loader-circle.svg").size(14).flex_none().text_color(t.working))).child(item.text);
     default:
-      return v_flex().w_full().h(item.size).children(item.lines.map(line => diffLine(view, t, item.kind, line)));
+      return v_flex().w_full().h(item.size).children(item.lines.map(line => diffLine(view, t, item.kind, line, item.path)));
   }
 }
 
 // One code line of a run, ROW tall; wrapped, as many ROWs as its lines (a pair, its longer side's), as buildItems counts them.
-function diffLine(view, t, kind, line) {
+function diffLine(view, t, kind, line, path) {
   const cols = view.wrapCols?.[kind], cut = (row) => cols && row ? wrapRow(row, cols, view.wrapCols.wide) : null;
+  // This fork: a double-click opens the file at this line in the editor (gitbar.js openInEditor).
+  const at = kind === "pair" ? (line.right?.new ?? line.left?.old) : (line.new ?? line.old);
+  const opens = (el) => el.on_mouse_down("left", (e) => { if (e.click_count >= 2 && path) openInEditor(view.root, path, at); });
   if (kind === "pair") {
     const left = cut(line.left), right = cut(line.right);
-    return h_flex().w_full().h(cols ? Math.max(left?.length ?? 1, right?.length ?? 1) * ROW : ROW)
+    return opens(h_flex()).w_full().h(cols ? Math.max(left?.length ?? 1, right?.length ?? 1) * ROW : ROW)
       .child(drawCode(t, line.left, [line.left?.old], Math.min(view.shift[0], view.sideMax(0)), left))
       // A 1px gap of the panel's chrome between the halves on background, as Pierre's sides, no rule.
       .child(div().w(1).h_full().flex_none().bg(t.chrome))
       .child(drawCode(t, line.right, [line.right?.new], Math.min(view.shift[1], view.sideMax(1)), right));
   }
   const numbers = kind === "solo" ? [line.kind === "-" ? line.old : line.new] : [line.old, line.new], lines = cut(line);
-  return h_flex().w_full().h(lines ? lines.length * ROW : ROW).child(drawCode(t, line, numbers, Math.min(view.shift[2], view.sideMax(2)), lines));
+  return opens(h_flex()).w_full().h(lines ? lines.length * ROW : ROW).child(drawCode(t, line, numbers, Math.min(view.shift[2], view.sideMax(2)), lines));
 }
