@@ -8,7 +8,6 @@ import { LU, mono, zoom, isLight, checkMark, diffStats, popover } from "./contro
 import { fileStatus } from "./files.js";
 import { emptyState } from "./panel-states.js";
 import { holdWidth } from "./nav-column.js";
-import { openInEditor } from "./gitbar.js";
 import { alpha } from "./color.js";
 
 // The runs measured for a character's width, and a wide one's: long enough that rounding the whole to a pixel doesn't matter.
@@ -265,9 +264,8 @@ function diffItem(view, t, item) {
 // One code line of a run, ROW tall; wrapped, as many ROWs as its lines (a pair, its longer side's), as buildItems counts them.
 function diffLine(view, t, kind, line, path) {
   const cols = view.wrapCols?.[kind], cut = (row) => cols && row ? wrapRow(row, cols, view.wrapCols.wide) : null;
-  // This fork: a double-click opens the file at this line in the editor (gitbar.js openInEditor).
-  const at = kind === "pair" ? (line.right?.new ?? line.left?.old) : (line.new ?? line.old);
-  const opens = (el) => el.on_mouse_down("left", (e) => { if (e.click_count >= 2 && path) openInEditor(view.root, path, at); });
+  // shortcut: a handler on a line inside the list's item blanked the diff; ⌘⌥O opens the file in front instead.
+  const opens = (el) => el;
   if (kind === "pair") {
     const left = cut(line.left), right = cut(line.right);
     return opens(h_flex()).w_full().h(cols ? Math.max(left?.length ?? 1, right?.length ?? 1) * ROW : ROW)
