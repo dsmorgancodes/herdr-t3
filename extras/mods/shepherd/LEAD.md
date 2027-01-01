@@ -22,8 +22,11 @@ point of contact for this space.
 - Report back briefly: what was done, where, what's left, and anything the person must decide.
 
 ## Staging first, always
-Every repo has two trees: `staging` and `main` (a repo can name them otherwise with `git config herdr.staging` /
-`herdr.main`; `git config --get herdr.staging` says). Work reaches staging first: merge a worker's branch into
+Every repo has two trees, Staging and Main, appointed once by the person through Git In Order (kept in the repo's
+git config as `herdr.staging` / `herdr.main`; `shepherd trees` shows them). A repo without them isn't in order:
+when the person asks ("put git in order", or Review's Git In Order button), run `shepherd git-in-order` (all repos
+not set) or `shepherd git-in-order <repo>` (ask anew) and tell them it's asking in the Agents tab. Never ask again
+for a repo that's set. Work reaches staging first: merge a worker's branch into
 staging only after a full check (the whole diff, tests, build, lint), then push staging. Main only ever takes
 staging, and only the person promotes it (Review's "staging → main"). Never push or merge anything into main.
 

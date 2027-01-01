@@ -410,6 +410,10 @@ def new_space(folders, name=None):
             st["leads"][target] = addr
         save(STATE, st)
         apply()
+        try:  # asked once, in a new space: which branch is Staging and which is Main in each repo
+            git_in_order(target)
+        except SystemExit:
+            pass
     show_shepherd(target)
     print(json.dumps({"space": target, "name": name, "root": root, "folders": folders, "on": True}))
 
@@ -817,6 +821,94 @@ def sling_tool(args):
 
 # ---------- the Shepherd's commands ----------
 
+# ---------- Git In Order: each repo's Staging and Main, appointed once ----------
+# Kept in the repo's own .git/config (herdr.staging, herdr.main), shared by its worktrees and never committed.
+# Review's staging → main flow works only in a repo that has both.
+
+def trees_of(repo):
+    get = lambda k: sh("git", "-C", repo, "config", "--get", k).stdout.strip() or None
+    return get("herdr.staging"), get("herdr.main")
+
+
+def branches_of(repo):
+    out = sh("git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin").stdout.split()
+    names = []
+    for b in out:
+        b = b[len("origin/"):] if b.startswith("origin/") else b
+        if b not in ("HEAD", "origin") and b not in names:
+            names.append(b)
+    return names
+
+
+SUGGEST_STAGING = ["staging", "stage", "develop", "dev", "working", "next", "preview"]
+SUGGEST_MAIN = ["main", "master", "production", "prod", "publish", "release", "live"]
+
+
+def trees_report(repos):
+    for repo in repos:
+        stg, main = trees_of(repo)
+        names = branches_of(repo)
+        on_gh = set(b[len("origin/"):] for b in sh("git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin").stdout.split())
+        guess_s = next((b for b in SUGGEST_STAGING if b in names), None)
+        guess_m = next((b for b in SUGGEST_MAIN if b in names), None)
+        print(f"{repo}")
+        print(f"  set: staging={stg or '-'}  main={main or '-'}" + ("   (in order)" if stg and main else "   (NOT SET)"))
+        print(f"  suggested: staging={guess_s or '(none: would need creating)'}  main={guess_m or '(none)'}")
+        print("  branches: " + ", ".join(b + ("" if b in on_gh else " (local only)") for b in names[:40]))
+
+
+def set_trees(repo, staging, main):
+    repo = os.path.realpath(os.path.expanduser(repo))
+    top = repo_root(repo)
+    if not top:
+        raise SystemExit(f"{repo} isn't a git repo")
+    if staging == main:
+        raise SystemExit("Staging and Main must be two different branches")
+    names = branches_of(top)
+    missing = [b for b in (staging, main) if b not in names]
+    if missing:
+        raise SystemExit(f"no branch named {', '.join(missing)} in {top}. Pick another, or create it first.")
+    for k, v in (("herdr.staging", staging), ("herdr.main", main)):
+        r = sh("git", "-C", top, "config", k, v)
+        if r.returncode != 0:
+            raise SystemExit((r.stderr or r.stdout).strip())
+    print(f"{top}: staging={staging} main={main}")
+
+
+def git_in_order(space_id, repos=None, force=False):
+    """Appoints the Git In Order agent for the space's repos that have no Staging and Main yet (or `repos`, asked anew)."""
+    all_repos = [r for r in space_repos(space_id) if not is_worktree(r)]
+    todo = [os.path.realpath(r) for r in repos] if repos else [r for r in all_repos if not all(trees_of(r))]
+    if not todo:
+        print("every repo in this space already has its Staging and Main")
+        return None
+    me = os.path.join(HERE, "shepherd")
+    listing = "\n".join(f"- {r}" for r in todo)
+    task = (f"You are Git In Order. One small job: for each repo below, have the person appoint one branch as Staging and one as Main, "
+            f"so Herdr's staging → main flow works there. Work goes to Staging first; Main only ever takes Staging.\n\n{listing}\n\n"
+            f"1. Run `{me} trees <repo>` for each (quote the path: some have spaces) to see its branches and the suggestions.\n"
+            f"2. Ask the person once, in one short message listing every repo with your suggestion (\"staging → main\"), "
+            f"and say they can answer \"yes\" to take them all, or name other branches.\n"
+            f"3. For each answer run `{me} set-trees <repo> <staging> <main>`.\n"
+            f"4. If a branch they want doesn't exist, say so; create it only if they say to, with "
+            f"`git -C <repo> push origin origin/<main>:refs/heads/<staging>`, then set it.\n"
+            f"Change nothing else in the repos. When every repo is set, say so in one line and stop.")
+    root = space_root(space_id) or todo[0]
+    allowed = [f"Bash({me} trees:*)", f"Bash({me} set-trees:*)"]
+    worker_argv = lambda t: ["claude", "-n", "Git In Order", "--allowedTools", *allowed, "--", t]
+    st = state()
+    if space_id in st["spaces"]:
+        st["spaces"][space_id]["gitInOrder"] = datetime.date.today().isoformat()
+        save(STATE, st)
+    new_worker(space_id, "Git In Order", root, task, worktree=False, agent="claude", argv_override=worker_argv)
+    return todo
+
+
+def is_worktree(repo):
+    common = sh("git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    return bool(common) and os.path.dirname(common) != os.path.realpath(repo)
+
+
 def lead_space():
     space_id = os.environ.get("SHEPHERD_SPACE")
     if not space_id:
@@ -918,7 +1010,7 @@ def make_worktree(space_id, folder, name, branch=None):
     return (inner if os.path.isdir(inner) else path, branch, made_from)
 
 
-def new_worker(space_id, name, folder, task, worktree=None, agent=None):
+def new_worker(space_id, name, folder, task, worktree=None, agent=None, argv_override=None):
     """worktree: None = follow config, False = --here, True = --worktree, or a branch name.
     agent: claude (default), grok, antigravity, gemini, copilot, qwen, opencode, or one from config.json."""
     agent_argv(agent or config().get("defaultAgent"), "")  # an unknown or missing agent stops here, before any worktree
@@ -942,6 +1034,8 @@ def new_worker(space_id, name, folder, task, worktree=None, agent=None):
             f"may message you. Follow the rules in: {rules}. Ask before anything those rules reserve for the person.")
     name = name[:24]
     agent, argv = agent_argv(agent or config().get("defaultAgent"), task)
+    if argv_override:
+        argv = argv_override(task)
     # Workers share "Agents" tabs, up to PANES_PER_TAB each, as a grid: 1 | 2 over 3 | 4.
     tabs = [t for t in (space_info(space_id) or {}).get("tabs", []) if re.fullmatch(r"Agents( \d+)?", t.get("name") or "")]
     tab = next((t for t in tabs if 0 < len(t.get("terminals") or []) < PANES_PER_TAB), None)
@@ -1059,6 +1153,16 @@ def main(argv):
         set_space(rest[0], {"toggle": None, "on": True, "off": False}[cmd])
     elif cmd == "head" and len(rest) == 1 and rest[0] in ("on", "off", "toggle"):
         set_head({"toggle": None, "on": True, "off": False}[rest[0]])
+    elif cmd == "trees":
+        repos = rest or ([r for r in space_repos(lead_space()) if not is_worktree(r)])
+        trees_report(repos)
+    elif cmd == "set-trees" and len(rest) == 3:
+        set_trees(*rest)
+    elif cmd == "git-in-order":
+        sid = None
+        if rest[:1] == ["--space"] and len(rest) > 1:
+            sid, rest = rest[1], rest[2:]
+        git_in_order(sid or lead_space(), rest or None)
     elif cmd == "ask" and len(rest) >= 2:
         # From Review's Agent menu: a message for the space's Shepherd, typed in and sent.
         st = forget_closed(state())
