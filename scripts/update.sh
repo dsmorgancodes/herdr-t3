@@ -211,7 +211,7 @@ fi
 [ "$theme_export" = false ] || copy_mod "$src/extras/mods/t3-theme-export/" "$app/mods/t3-theme-export/"
 # The Shepherd extra: config.json is the person's own; its state lives in ~/.local/state/shepherd.
 if [ "$shepherd" = true ]; then
-  for m in shepherd shepherd-new shepherd-toggle shepherd-head shepherd-pause usage; do copy_mod --exclude config.json --exclude __pycache__ "$src/extras/mods/$m/" "$app/mods/$m/"; done
+  for m in shepherd shepherd-new shepherd-toggle shepherd-head shepherd-pause shepherd-tutor usage; do copy_mod --exclude config.json --exclude __pycache__ "$src/extras/mods/$m/" "$app/mods/$m/"; done
 fi
 [ ! -d "$app/mods/asciicn-wallpaper" ] || copy_mod "$src/extras/mods/asciicn-wallpaper/" "$app/mods/asciicn-wallpaper/"
 for t in "$src"/extras/themes/*.json; do [ ! -f "$app/themes/$(basename "$t")" ] || cp "$t" "$app/themes/"; done

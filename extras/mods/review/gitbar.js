@@ -2,7 +2,7 @@
 // bottom (branch, message, Commit, Push ▾, Agent ▾). Every button has a command (review.<name>, keys.json and the palette).
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
-import { exec, notify, home, readTextFile, appHome, spaces, shared } from "herdr";
+import { exec, notify, home, readTextFile, appHome, spaces, shared, run } from "herdr";
 import { readReview } from "./review-git.js";
 import { changesPage, releaseScope } from "./review-scope.js";
 import { popover } from "./controls.js";
@@ -408,7 +408,8 @@ export function gitBar(view, t) {
     .child(h_flex().h(28).gap(8).items_center()
       .child(h_flex().flex_1().min_w(80).h(28).px(8).items_center().rounded(6).border_1().border_color(t.border).bg(t.input)
         .child(Input.new(view.commitInput).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
-      .child(barButton(t, "review-commit", b === "commit" ? "Committing…" : "Commit", { primary: hasMsg, tip: "Commit every change in this checkout (↩ in the message, ⌘⌥C)", act: (cx) => commit(view, cx) })))
+      .child(barButton(t, "review-commit", b === "commit" ? "Committing…" : "Commit", { primary: hasMsg, tip: "Commit every change in this checkout (↩ in the message, ⌘⌥C)", act: (cx) => commit(view, cx) }))
+      .child(barButton(t, "review-nvim", "Neovim", { tip: "Open the file in front in this checkout's Neovim, in a Herdr tab (⌘⌥O). With no file in front, the checkout.", act: () => openCurrent(view) })))
     .child(h_flex().h(26).gap(8).items_center()
       .child(v_flex().flex_1().min_w(0)
         .child(div().truncate().text_size(12).font_medium().text_color(t.foreground).child(`⎇ ${branch}`))
@@ -459,10 +460,41 @@ export async function openInEditor(root, rel, line) {
   if (r?.code !== 0) notify({ title: "Couldn't open the file", body: path, level: "error" });
 }
 
-/** ⌘⌥O: the file in front, at its first changed line. */
+// ---------- Neovim inside Herdr ----------
+// One Neovim per checkout, in a tab of the space named "nvim · <repo>", listening on a socket so the next open lands in it.
+
+const NVIM = "/opt/homebrew/bin/nvim";
+const hash = (text) => { let h = 5381; for (const c of text) h = ((h * 33) ^ c.charCodeAt(0)) >>> 0; return h.toString(16); };
+const sockOf = (root) => `${home()}/.local/state/shepherd/nvim-${hash(root)}.sock`;
+
+function nvimTab(space, root) {
+  const name = `nvim · ${nameOf(root)}`;
+  return spaces().find((s) => s.id === space)?.tabs.find((t) => t.name === name) ?? null;
+}
+
+/** Opens `rel` of `root` at `line` in this checkout's Neovim, in a Herdr tab; with no file, the checkout itself. */
+export async function openInNvim(view, root, rel = null, line = 1) {
+  if (!root) return;
+  const sock = sockOf(root), file = rel ? `${root}/${rel}` : null, l = Math.max(1, Number(line) || 1);
+  const tab = nvimTab(view.space, root);
+  const alive = tab && (await exec(NVIM, ["--server", sock, "--remote-expr", "1"]).catch(() => null))?.code === 0;
+  if (alive) {
+    if (file) {
+      const quoted = file.replaceAll("'", "''");
+      await exec(NVIM, ["--server", sock, "--remote-expr", `execute('edit +${l} ' . fnameescape('${quoted}'))`]).catch(() => null);
+    }
+    run("tab.select", { id: tab.id });
+    return;
+  }
+  await exec("mkdir", ["-p", `${home()}/.local/state/shepherd`]).catch(() => null);
+  await exec("rm", ["-f", sock]).catch(() => null);
+  run("tab.new", { space: view.space, name: `nvim · ${nameOf(root)}`, folder: root,
+    argv: [NVIM, "--listen", sock, ...(file ? [`+${l}`, file] : ["."])] });
+}
+
+/** ⌘⌥O: the file in front, at its first changed line, in Neovim inside Herdr (no file in front: the checkout). */
 export function openCurrent(view) {
   const file = view.review?.files.find((f) => f.path === view.current);
-  if (!file) return notify({ title: "Review", body: "No file in front to open.", timeout: 2500 });
-  const first = (file.hunks ?? []).flatMap((h) => h.rows ?? []).find((r) => r.kind === "+" || r.kind === "-");
-  openInEditor(view.root, file.path, first?.new ?? first?.old ?? 1);
+  const first = (file?.hunks ?? []).flatMap((h) => h.rows ?? []).find((r) => r.kind === "+" || r.kind === "-");
+  openInNvim(view, view.root, file?.path ?? null, first?.new ?? first?.old ?? 1);
 }

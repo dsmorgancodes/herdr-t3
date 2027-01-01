@@ -84,6 +84,12 @@
       "args": {
         "name": "usage"
       }
+    },
+    "cmd-alt-t": {
+      "command": "mod.open",
+      "args": {
+        "name": "shepherd-tutor"
+      }
     }
   },
   "mod:t3-picker": {

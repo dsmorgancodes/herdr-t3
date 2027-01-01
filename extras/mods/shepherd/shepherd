@@ -1283,6 +1283,17 @@ def main(argv):
         set_space(rest[0], {"toggle": None, "on": True, "off": False}[cmd])
     elif cmd == "head" and len(rest) == 1 and rest[0] in ("on", "off", "toggle"):
         set_head({"toggle": None, "on": True, "off": False}[rest[0]])
+    elif cmd == "tutor":
+        # The space's Tutor terminal, started once and kept out of sight: its window shows it (⌘⌥T).
+        sid = rest[rest.index("--space") + 1] if "--space" in rest else lead_space()
+        st = state()
+        tutors = st.setdefault("tutors", {})
+        addr = tutors.get(sid)
+        if not addr or not live(addr):
+            root = space_root(sid) or os.path.expanduser("~")
+            addr = run_term(["sh", os.path.join(HERE, "tutor.sh"), root], ["shepherd.role=tutor", f"shepherd.space={sid}"], cwd=root)
+            st = state(); st.setdefault("tutors", {})[sid] = addr; save(STATE, st)
+        print(json.dumps({"terminal": addr, "name": (space_info(sid) or {}).get("name")}))
     elif cmd == "usage":
         print(json.dumps(usage(fresh="--fresh" in rest)))
     elif cmd == "trees":

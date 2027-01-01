@@ -58,7 +58,7 @@
       "words": "shepherd agent merge staging check tests"
     },
     {
-      "title": "Review: open this file in the editor",
+      "title": "Review: open this file in Neovim",
       "command": "review.open",
       "words": "edit code editor vscode zed open file line"
     }

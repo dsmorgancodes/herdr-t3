@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Tutor",
+  "overlay": { "kind": "popup", "at": "pointer", "width": 1, "height": 1, "frame": "none" },
+  "palette": [
+    { "title": "Tutor: open or close this space's Tutor", "command": "mod.open", "args": { "name": "shepherd-tutor" }, "words": "tutor teach learn explain help neovim code" }
+  ]
+}
