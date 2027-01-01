@@ -73,7 +73,11 @@
       "args": {
         "name": "shepherd-pause"
       }
-    }
+    },
+    "cmd-alt-r": "review.repos",
+    "cmd-alt-c": "review.commit",
+    "cmd-alt-u": "review.push",
+    "cmd-alt-m": "review.agent"
   },
   "mod:t3-picker": {
     "cmd-w": "overlay.close",

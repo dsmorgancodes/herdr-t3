@@ -48,6 +48,8 @@ Install: copy `extras/mods/asciicn-wallpaper` into `~/.config/herdr-app/mods/` a
 
 The sidebar block's second row: **⏸ Pause all** (`cmd-alt-p`) stops every working agent's turn in every space and the watchers, and becomes **▶ Resume all**, which tells those agents to carry on; **⏻ Turn off all** ends every agent (click twice). Workers can be any installed agent: `shepherd worker --agent=grok|antigravity|gemini|copilot|qwen|opencode …`, Claude Code by default (`defaultAgent`, and more in `agents`, in `config.json`).
 
+**Review as a git workflow** (this fork): click the repo's name at the left of Review's header (`cmd-alt-r`) for every repo and worktree in the space, with branch and changes; `cmd-alt-g` / `cmd-alt-shift-g` step through them. `Tab` / `shift-Tab` move between the sections (Docs, Code, Config…). The bar along the bottom shows the branch and ↑ahead ↓behind, a commit message (Enter or **Commit**, `cmd-alt-c`, commits every change), **Push ▾** (`cmd-alt-u`: Push, Pull, Fetch, Stash, Apply last stash, Discard; pushing `main`, `master`, `publish` and the like, and discarding, take a second press) and **Agent ▾** (`cmd-alt-m`: the space's Shepherd merges into main after a full check, commits with good messages, reviews, runs the tests, or brings the branch up to date). Every action is also in the command palette under "Review:".
+
 ## Theme and settings
 
 The layout sets no theme: yours stays. `extras/themes/` holds two light and dark pairs if you want them:

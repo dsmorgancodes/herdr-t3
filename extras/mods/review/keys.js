@@ -5,8 +5,12 @@ import { scopeKey } from "./scope-header.js";
 import { treeKey, revealRow } from "./file-tree.js";
 import { TREE, toggleDir, pickGroup } from "./files.js";
 import { NAV_NARROW } from "./nav-column.js";
+import { gitMenuKey, stepSection } from "./gitbar.js";
 
 export function reviewKey(view, e, cx) {
+  if (gitMenuKey(view, e, cx)) return;
+  // Tab / ⇧Tab walk the sections, except while typing a commit message.
+  if ((e.keystroke === "tab" || e.keystroke === "shift-tab") && !view.popup && !view.typingCommit && stepSection(view, e.keystroke === "tab" ? 1 : -1, cx)) { cx.stop_propagation(); return; }
   // Typing a model name isn't a shortcut; Escape closes the panel. An open submenu has the keyboard.
   if (view.popup === "settings") {
     const page = view.settingsPage;

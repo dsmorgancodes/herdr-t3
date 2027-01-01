@@ -27,6 +27,7 @@ import { reviewKey } from "./keys.js";
 import { wrapLines } from "./store.js";
 import { initMenu, closeMenu, menuView, closeMenus } from "./menus.js";
 import { installedTargets } from "./open-in.js";
+import { openingPage, stepRepo, refreshGit, commit, push, pull, fetchAll, stash, agentDo, openRepos, gitBar, gitMenus } from "./gitbar.js";
 
 // A request this young when its space's review starts is the click that opened the panel; an older one was already shown.
 const FRESH = 10000;
@@ -34,63 +35,6 @@ const FRESH = 10000;
 const PICKED = 600;
 // The spaces shown last whose reviews stay whole; an older one's is read again when it shows (evict).
 const KEEP = 3;
-
-// Every checkout a space is made of (this fork): the repos in its folders - the Shepherd's New space folders, else its
-// header folder, else the space's folder - each followed by its worktrees. `review.repo:next` / `:prev` step through them.
-async function checkouts(space) {
-  const st = await readTextFile(`${home()}/.local/state/shepherd/state.json`).then(JSON.parse).catch(() => null);
-  const cfg = st?.spaces?.[space], sp = spaces().find(x => x.id === space);
-  const folders = cfg?.folders?.length ? cfg.folders : cfg?.root ? [cfg.root] : sp?.folder && sp.folder !== home() ? [sp.folder] : [];
-  const out = [];
-  for (const f of folders) {
-    const found = await exec("find", [f, "-maxdepth", "3", "(", "-name", "node_modules", "-prune", ")", "-o", "-name", ".git", "-print"]).catch(() => null);
-    let tops = (found?.stdout ?? "").split("\n").filter(Boolean).map(p => p.replace(/\/\.git$/, "")).sort();
-    if (!tops.length) {
-      const top = await exec("git", ["-C", f, "rev-parse", "--show-toplevel"]).catch(() => null);
-      if (top?.code === 0) tops = [top.stdout.trim()];
-    }
-    for (const top of tops) {
-      const w = await exec("git", ["-C", top, "worktree", "list", "--porcelain"]).catch(() => null);
-      const blocks = w?.code === 0 ? w.stdout.split("\n\n").filter(b => b.startsWith("worktree ") && !/\nprunable/.test(b)) : [];
-      const paths = blocks.length ? blocks.map(b => b.split("\n")[0].slice(9)) : [top];
-      for (const p of paths) if (!out.includes(p)) out.push(p);
-    }
-  }
-  return out;
-}
-
-// The page a checkout opens on: its branch's Changes against its upstream; with no upstream (a local-only repo, a worker's
-// worktree branch), against the branch the repo's main checkout is on; else its uncommitted changes. The daemon has no
-// review for a branch against itself, and the pane would wait on it.
-async function openingPage(root, branch, base) {
-  const g = (args) => exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args], { cwd: root }).catch(() => null);
-  if (!branch) return "/worktree";
-  if (base) return changesPage(base, branch);
-  const up = await g(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-  if (up?.code === 0) return changesPage(null, branch);
-  const list = await g(["worktree", "list", "--porcelain"]);
-  const main = list?.code === 0 ? (list.stdout.split("\n\n")[0].match(/\nbranch refs\/heads\/(.+)/) || [])[1] : null;
-  return main && main !== branch ? changesPage(main, branch) : "/worktree";
-}
-
-async function stepRepo(s, dir, cx) {
-  const list = await checkouts(s.space);
-  if (!list.length) return notify({ title: "Review", body: "No git repos in this space's folders.", timeout: 3000 });
-  const at = list.indexOf(s.root);
-  const i = at < 0 ? (dir > 0 ? 0 : list.length - 1) : (at + dir + list.length) % list.length;
-  const root = list[i];
-  const head = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "symbolic-ref", "--short", "-q", "HEAD"], { cwd: root }).catch(() => null);
-  const branch = head?.code === 0 && head.stdout.trim();
-  // Another repo's branches differ: its Changes are against its own default base.
-  const page = await openingPage(root, branch, null);
-  // Switched here, outside a draw: a request handled in render (follow) would start its read while drawing, which never runs.
-  if (root !== s.root) { releaseScope(s); s.root = root; s.seen.clear(); s.collapsed.clear(); s.flipped.clear(); s.page = null; s.forget(); }
-  s.baseCommits = null; s.base = page; s.analyzeFor = null; s.noRepo = false;
-  s.open(page, cx);
-  const name = root.startsWith(home() + "/") ? "~" + root.slice(home().length) : root;
-  notify({ title: `Review · ${i + 1} of ${list.length}`, body: `${name}${branch ? "  ·  " + branch : ""}`, timeout: 2500 });
-  cx.notify();
-}
 
 export default class ReviewPanel extends View {
   init(_props, cx) {
@@ -113,6 +57,11 @@ export default class ReviewPanel extends View {
     this.modelInput.on("submit", (_e, cx) => { const s = this.shown(); if (s) submitModel(s, cx); });
     // The scope menu's lit row, its submenu open (null or "commits"), the row lit there, and its search: Enter picks that row.
     this.scopePage = null; this.scopeAt = -1; this.scopeListAt = -1;
+    this.commitInput = InputState.new({ placeholder: "Commit message" });
+    this.commitInput.on("submit", (_e, cx) => { const s = this.shown(); if (s) commit(s, cx); });
+    this.commitInput.on("change", (_e, cx) => cx.notify());
+    this.commitInput.on("focus", () => { this.typingCommit = true; });
+    this.commitInput.on("blur", () => { this.typingCommit = false; });
     this.scopeSearch = InputState.new({ placeholder: "Search" });
     this.scopeSearch.on("change", (_e, cx) => { const s = this.shown(); if (!s) return; s.scopeListAt = 0; s.scrollTop = { ...s.scrollTop, "scope-list": 0 }; cx.notify(); });
     this.scopeSearch.on("submit", (_e, cx) => { const s = this.shown(); if (s) pickListed(s, scopeList(s)[s.scopeListAt], cx); });
@@ -135,9 +84,15 @@ export default class ReviewPanel extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const [name, page] = (await nextCommand()).split(":"), s = this.shown();
-        if (name === "repo") {
-          if (s) await stepRepo(s, page === "prev" ? -1 : 1, cx);
-          else notify({ title: "Review", body: "Open Review first (⌘⇧G), then step through the repos.", timeout: 3000 });
+        const GIT = ["repo", "repos", "commit", "push", "pull", "fetch", "stash", "agent", "merge"];
+        if (GIT.includes(name)) {
+          if (!s?.root) { notify({ title: "Review", body: "Open Review on a repo first (⌘⇧G).", timeout: 3000 }); continue; }
+          if (name === "repo") await stepRepo(s, page === "prev" ? -1 : 1, cx);
+          else if (name === "repos" || name === "agent") s.togglePopup(name === "repos" ? "repos" : "agent", cx, true);
+          else if (name === "commit") { if (this.commitInput.value().trim()) commit(s, cx); else this.commitInput.focus(); }
+          else if (name === "merge") await agentDo(s, "merge", cx);
+          else ({ push, pull, fetch: fetchAll, stash })[name](s, cx);
+          cx.notify();
           continue;
         }
         if (name === "close" && !closeMenus(PANE)) {
@@ -164,6 +119,7 @@ export default class ReviewPanel extends View {
         else if (!s.readable()) s.deferRead();
         else if (s.noRepo && !s.root && !s.loading) { if (!sp.machine && workFolder(id) !== s.startFolder) s.start(sp, cx); }
         else if (s.dirty) s.load(cx);
+        if (s.root && !s.git && !s.evicted) refreshGit(s, cx);
       }
     });
     // Scrolling redraws only the list. What the rest shows of where it is - the aside's group, the files and groups in view,
@@ -304,7 +260,7 @@ export default class ReviewPanel extends View {
     this.dirty = true; this.loading = null; this.again = false;
   }
 
-  refresh(cx) { if (this.readable()) this.load(cx); else this.deferRead(); }
+  refresh(cx) { if (this.readable()) { this.load(cx); refreshGit(this, cx); } else this.deferRead(); }
 
   load(cx, poll = false) { return loadReview(this, cx, poll); }
 
@@ -368,6 +324,8 @@ export default class ReviewPanel extends View {
     // On the row shown, so ↑/↓ start from it.
     if (name === "scope") openScope(this, cx, openLit(keys));
     if (name === "base") openBase(this, cx);
+    if (name === "repos") openRepos(this, cx);
+    if (name === "push" || name === "agent") this.menuAt = 0;
     cx.notify();
   }
 
@@ -612,6 +570,8 @@ export default class ReviewPanel extends View {
               .child(div().text_size(13).font_medium().child(group.label))
               .child(TextView.markdown(`summary-${group.key}`, group.summary).selectable(true).scrollable(false).text_size(12).text_color(t.muted))))
             .child(div().flex_1().min_h(0).child(diffView(this, t))) }))).when(Boolean(this.switching), el => el.opacity(DISABLED)))
+      .child(gitBar(this, t))
+      .children([gitMenus(this, t)].filter(Boolean))
       // Built only while open: render runs on every live change, and a catalog runs to hundreds of rows.
       // Each 4 under its button (T3's sideOffset) in the header.
       .when(this.popup === "settings", el => el.child(div().id("settings-anchor").absolute().top(below).right(right).child(settingsPanel(this, t))))

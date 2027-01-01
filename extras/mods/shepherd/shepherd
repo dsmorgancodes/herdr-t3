@@ -1059,6 +1059,16 @@ def main(argv):
         set_space(rest[0], {"toggle": None, "on": True, "off": False}[cmd])
     elif cmd == "head" and len(rest) == 1 and rest[0] in ("on", "off", "toggle"):
         set_head({"toggle": None, "on": True, "off": False}[rest[0]])
+    elif cmd == "ask" and len(rest) >= 2:
+        # From Review's Agent menu: a message for the space's Shepherd, typed in and sent.
+        st = forget_closed(state())
+        addr = st["leads"].get(rest[0])
+        if not addr or not live(addr):
+            raise SystemExit("This space has no Shepherd running: turn Guard on for it first.")
+        r = sh("hc", "send", addr, " ".join(rest[1:]), timeout=60)
+        if r.returncode != 0:
+            raise SystemExit((r.stderr or r.stdout).strip() or "couldn't reach the Shepherd")
+        print(f"sent to {addr}")
     elif cmd == "pause-all":
         pause_all()
     elif cmd == "resume-all":

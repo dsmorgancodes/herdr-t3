@@ -78,8 +78,11 @@ export function scopeHeader(view, t, { trigger = true } = {}) {
   // This fork: which repo or worktree this is, since ⌘⌥G / ⌘⌥⇧G step through every one in the space.
   const repoName = view.root ? view.root.split("/").filter(Boolean).pop() : "";
   return h_flex().id("review-scope-row").min_w(0).gap(12).items_center()
-    .when(Boolean(repoName), el => el.child(div().id("review-repo").flex_none().max_w(160).truncate().text_size(12.5).font_medium()
-      .text_color(t.foreground).tooltip(`${view.root}\n⌘⌥G next repo · ⌘⌥⇧G previous`).child(repoName)))
+    .when(Boolean(repoName), el => el.child(div().id("review-repo").flex_none().max_w(180).truncate().px(6).py(2).rounded(5)
+      .text_size(12.5).font_medium().text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover)).when(view.popup === "repos", el => el.bg(t.selected))
+      .tooltip(`${view.root}\nPick a repo (⌘⌥R) · ⌘⌥G next · ⌘⌥⇧G previous`)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => view.togglePopup("repos", cx)).child(`${repoName} ▾`)))
     .when(trigger, el => el.child(scopeButton(view, t, s)))
     .when(Boolean(s.sha), el => el.child(h_flex().flex_none().gap(GROUP_GAP).items_center()
       .child(div().id("review-sha").mr(4).text_size(12).text_color(t.dim).child(s.sha.slice(0, 7)))

@@ -1,1 +1,15 @@
-{ "place": "none", "title": "Review" }
+{
+  "place": "none",
+  "title": "Review",
+  "palette": [
+    { "title": "Review: pick a repo or worktree", "command": "review.repos", "words": "git repo worktree switch" },
+    { "title": "Review: next repo", "command": "review.repo", "words": "git repo worktree cycle" },
+    { "title": "Review: commit", "command": "review.commit", "words": "git commit message" },
+    { "title": "Review: push", "command": "review.push", "words": "git push upload" },
+    { "title": "Review: pull", "command": "review.pull", "words": "git pull update" },
+    { "title": "Review: fetch", "command": "review.fetch", "words": "git fetch remote" },
+    { "title": "Review: stash changes", "command": "review.stash", "words": "git stash" },
+    { "title": "Review: agent menu", "command": "review.agent", "words": "shepherd agent merge review tests" },
+    { "title": "Review: merge into main after a full check (Shepherd)", "command": "review.merge", "words": "shepherd agent merge main check tests" }
+  ]
+}
