@@ -1067,7 +1067,7 @@ PANES_PER_TAB = 4
 # The agents a worker can be, and how each starts with a task typed in. config.json "agents" adds or
 # overrides entries the same way: {"name": ["program", "flag", "{task}"]}.
 AGENTS = {
-    "claude": ["claude", "{task}"],
+    "claude": ["claude", "--allowedTools", "mcp__playwright", "--", "{task}"],
     "grok": ["grok", "{task}"],
     "antigravity": ["agy", "-i", "{task}"],
     "gemini": ["gemini", "-i", "{task}"],

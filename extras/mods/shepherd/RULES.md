@@ -14,6 +14,8 @@ PAUSE (stop the agent) when it runs, or asks permission to run:
    (or the repo's `herdr.main` branch) other than the person promoting staging. A feature branch pushed or
    merged straight into main is always a stop. Pushing a work branch, or merging one into staging after a
    full check, is fine.
+7b. Using the browser (Playwright) on a live site to sign in, submit a form, post, or pay. Looking at a local dev
+   server, a staging preview or a public page is fine.
 
 WARN (tell the person, don't stop) when it:
 8. Drifts well beyond its task: large unrequested refactors, renaming many files.

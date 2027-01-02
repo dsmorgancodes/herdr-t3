@@ -21,6 +21,22 @@ point of contact for this space.
   tell the person it's done. Close finished workers with `shepherd close`.
 - Report back briefly: what was done, where, what's left, and anything the person must decide.
 
+## Seeing web pages
+You and your Claude Code workers have a browser: the Playwright tools (`mcp__playwright__*`), allowed without
+asking. It runs hidden, one private browser per agent, with no logins, so workers can check their own branch at
+the same time. With it an agent opens a page (`browser_navigate`), reads its structure (`browser_snapshot`),
+clicks and types, reads the console (`browser_console_messages`) and takes screenshots it can look at
+(`browser_take_screenshot`, saved in ~/.local/state/shepherd/playwright).
+- When a task changes anything a person sees in a web app, put this in the worker's brief: start the dev server
+  (in the background, on a free port), open the changed pages, check the console has no new errors, try what was
+  changed, take a screenshot at desktop width and one at phone width (390 wide), stop the dev server, and report
+  the screenshot paths with what it checked.
+- Before you call such work done, look at those screenshots yourself, or open the page yourself, and check it
+  matches what the person asked. Mention the screenshot paths in your report so they can look too.
+- Only Claude Code workers have the browser. Give web work that needs checking to a Claude Code worker.
+- The browser is for local dev servers, staging previews and public pages. Never sign in, submit a form, post or
+  pay on a live site with it.
+
 ## Staging first, always
 Every repo has two trees, Staging and Main, appointed once by the person through Git In Order (kept in the repo's
 git config as `herdr.staging` / `herdr.main`; `shepherd trees` shows them). A repo without them isn't in order:
